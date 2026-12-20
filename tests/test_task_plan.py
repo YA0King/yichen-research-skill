@@ -137,6 +137,8 @@ class PlannerVocabulary(unittest.TestCase):
         {"platform": "xiaohongshu", "search_unit_items": 20, "search_max_items": 20},
         {"platform": "bilibili", "search_unit_items": 20, "search_max_items": 40},
         {"platform": "weibo", "search_unit_items": 22, "search_max_items": 33},
+        {"platform": "douyin", "account_search_unit_items": 20, "account_search_max_items": 20},
+        {"platform": "instagram", "account_search_unit_items": 20, "account_search_max_items": 50},
     ]}
 
     def run_cli(self, args, plan=None, prices=None, code=0):
@@ -225,15 +227,20 @@ class PlannerVocabulary(unittest.TestCase):
                                prices=SocialBatchError("offline"))
         self.assertEqual(data["status"], "ready")
         self.assertNotIn("page_billing", data)
-        # List steps carry their own page size, so no price lookup is needed.
-        accounts = {"status": "ready", "goal": "search_accounts", "platform": "douyin", "effective_limit": 5,
+        # List steps carry their own page size; the platform maximum still bounds the suggestion.
+        def accounts(platform, wanted):
+            return {"status": "ready", "goal": "search_accounts", "platform": platform, "effective_limit": wanted,
                     "steps": [{"kind": "search_accounts", "search_type": "accounts", "billing_unit_items": 20,
                                "max_credits": 60}]}
-        data, calls = self.run_cli(["plan", "--goal", "search_accounts", "--platform", "douyin",
-                                    "--query", "coffee", "--limit", "5"], plan=accounts)
+        args = ["plan", "--goal", "search_accounts", "--query", "coffee", "--platform"]
+        data, _ = self.run_cli([*args, "douyin", "--limit", "5"], plan=accounts("douyin", 5))
         self.assertEqual(data["page_billing"]["same_price_up_to"], 20)
         self.assertIn("60 积分", data["page_billing"]["note"])
-        self.assertNotIn("/v1/pricing", [c[1] for c in calls])
+        data, _ = self.run_cli([*args, "instagram", "--limit", "45"], plan=accounts("instagram", 45))
+        self.assertEqual(data["page_billing"]["same_price_up_to"], 50)  # never the 60 of three pages
+        data, _ = self.run_cli([*args, "instagram", "--limit", "45"], plan=accounts("instagram", 45),
+                               prices=SocialBatchError("offline"))
+        self.assertNotIn("page_billing", data)  # two or more pages need the maximum
 
     def test_posts_goal_with_keyword_points_to_post_search(self):
         refusal = {"status": "unsupported", "summary": "请指定搜索后所需的内容。", "steps": []}

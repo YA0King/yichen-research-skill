@@ -121,13 +121,19 @@ class RuntimeBoundaries(unittest.TestCase):
             self.assertFalse(any("PROXY" in key or key in {"NODE_OPTIONS", "YOUTUBE_API_KEY"} for key in child))
             self.assertNotIn("fixture", err)
         # By default the child uses the same explicit proxy as the HTTP transport, and nothing else.
+        # An https:// proxy URL is refused (urllib would send its password in clear text), so only HTTP_PROXY passes.
         with patch.dict(os.environ, dict(env, ALL_PROXY="socks5://proxy.invalid:1080")), patch("subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, "{}", "")
             http.default_cmd_runner(["yt-dlp", "--version"])
             child = run.call_args.kwargs["env"]
-            self.assertEqual({k for k in child if "PROXY" in k.upper()}, {"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"})
-            self.assertEqual(child["HTTPS_PROXY"], "https://proxy.invalid")
-            self.assertFalse({"NODE_OPTIONS", "YOUTUBE_API_KEY", "ALL_PROXY"} & set(child))
+            self.assertEqual({k for k in child if "PROXY" in k.upper()}, {"HTTP_PROXY", "http_proxy"})
+            self.assertEqual(child["HTTP_PROXY"], "http://user:fixture@proxy.invalid")
+            self.assertFalse({"NODE_OPTIONS", "YOUTUBE_API_KEY", "ALL_PROXY", "HTTPS_PROXY"} & set(child))
+        with patch.dict(os.environ, dict(env, HTTPS_PROXY="http://proxy.invalid:3128")), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "{}", "")
+            http.default_cmd_runner(["yt-dlp", "--version"])
+            child = run.call_args.kwargs["env"]
+            self.assertEqual(child["HTTPS_PROXY"], "http://proxy.invalid:3128")
         with patch.dict(os.environ, env), patch("subprocess.run") as run:
             run.reset_mock()
             with self.assertRaises(ValueError):

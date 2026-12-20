@@ -125,14 +125,16 @@ def _page_billing(client, result):
                 f"最多 {whole} 条。")
         return dict(result, page_billing=dict(requested_items=wanted, items_per_page=unit,
                                               pages=-(-wanted // unit), delivers_up_to=whole, note=note))
-    unit, cap = step.get("billing_unit_items"), None
-    if not _positive(unit) or kind == "search":
-        row = _price_row(client, result.get("platform"))
-        unit = unit if _positive(unit) else row.get(field + "_unit_items")
-        cap = row.get(field + "_max_items")
+    # Always look up the platform maximum: a suggested size must never exceed it.
+    row = _price_row(client, result.get("platform"))
+    unit = step.get("billing_unit_items")
+    unit = unit if _positive(unit) else row.get(field + "_unit_items")
+    cap = row.get(field + "_max_items")
     if not _positive(unit) or wanted % unit == 0:
         return result
     pages = -(-wanted // unit)
+    if not _positive(cap) and pages > 1:
+        return result  # without the maximum only a single page is known to fit
     full = min(pages * unit, cap) if _positive(cap) else pages * unit
     if full <= wanted:
         return result

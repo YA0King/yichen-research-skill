@@ -40,7 +40,7 @@ _ACTION_LABELS = {"hot": "热榜", "search": "搜作品", "profile": "账号资�
 _ACTION_PRODUCTS = {"hot": "trending", "search": "search_posts", "profile": "profile", "collection": "collection"}
 # Why a sample failed, in words a user can act on. Codes are kept in the JSON.
 _REASON_HINTS = {
-    "needs_authorization": "未抽测：该平台免费搜索只走匿名索引 AnySearch，需加 --allow-source anysearch 再跑 doctor。"
+    "needs_authorization": "未抽测：该平台免费搜索只走匿名索引 AnySearch，经用户同意分享公开检索词后，加 --allow-source anysearch 再跑 doctor。"
                            "已知分享链接或文章链接直读不受影响。",
     "source_restricted": "所需辅助来源未授权或被当前模式关闭，见 sources。",
     "public_search_unavailable": "公开路线或索引本次未响应。若同时出现网络提示，先查出网；否则多为上游临时不可用。",

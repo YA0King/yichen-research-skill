@@ -1,8 +1,8 @@
 # Yichen Research 0.17.0
 
-- 本版按云天明 0.16.0 三天评测（2026-12-18 至 12-20）修付费和免费两层。复盘、询价回执与评测原文在 `~/socialbatchapi/work/yuntianming-review-1221/`。
+- 本版按云天明 0.16.0 三天评测（2026-12-18 至 12-20）修付费和免费两层。复盘与询价回执留在维护者本机，不随仓库发布。
 - 付费：`plan --goal` 接受九类能力名（`search_posts`→`search`、`account_posts`→`posts`、`post`→`content`），未知名在本地报错、不发请求。服务端拒绝时保留原因和替代平台。`plan` 给 `page_billing`，`quote` 给 `same_price_up_to`，服务端返回 `delivers_up_to` 时说明按整页交付。
-- 代理：免费层与 local_ext 遵守 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`，`YICHEN_RESEARCH_PROXY=off` 强制直连。白名单与逐跳检查先行，连接失败写 `network` 与 `network_unreachable`。
+- 代理：免费层与 local_ext 遵守 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（只接受 `http://` 代理地址，按标准库规则读变量，局域网地址直连），`YICHEN_RESEARCH_PROXY=off` 强制直连。经代理时由代理解析域名，取舍写在 SECURITY.md。白名单与逐跳检查先行，连接失败写 `network` 与 `network_unreachable`。
 - `analyze-comments` 直接读 `comments` JSON（免费、付费同结构），也读 CSV 和 plan-status。yt-dlp 识别解释器目录、虚拟环境、`-m yt_dlp` 与 `YICHEN_RESEARCH_YTDLP`，缺工具与 YouTube 人机验证分开报。
 - doctor 写明抽测格、未测格和红灯原因，`--probe search` 抽测关键词搜索。LinkedIn 默认结果标为职位。账号与作品链接混用在发请求前返回 `wrong_link_type`。热榜超量失败按 20 条重取并标 `limit_capped`。
 - AnySearch、Nitter、TinyFish 等外部来源仍须显式 `--allow-source` 或同意扣费，默认不启用（逸尘 2026-12-21 定）。

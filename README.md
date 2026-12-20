@@ -60,7 +60,7 @@ If access is limited, use the CSV above for offline analysis. For X, a public po
 
 The core uses the Python standard library. Some live sources require `yt-dlp`, a platform API or an authorized local tool. `yt-dlp` may live in the Python or virtualenv that runs this tool, or at an absolute path set in `YICHEN_RESEARCH_YTDLP`.
 
-The free tier honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, never OS-wide proxy settings. On proxy-only hosts or containers set these first. `YICHEN_RESEARCH_PROXY=off` forces direct connections. On connection failures the `network` field names the hosts and the proxy state. `doctor --live` samples one cell per platform; `doctor --live --probe search` samples keyword post search on all 16.
+The free tier honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (`http://` proxy URLs only); its own requests never read OS-wide proxy settings, though `yt-dlp` may. On proxy-only hosts or containers set these first. `YICHEN_RESEARCH_PROXY=off` makes the CLI's own requests direct. See [proxy notes](SECURITY.md#data-and-spending-controls). On connection failures the `network` field names the hosts and the proxy state. `doctor --live` samples one cell per platform; `doctor --live --probe search` samples keyword post search on all 16.
 
 ### Install without npx
 

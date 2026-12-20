@@ -229,25 +229,48 @@ _PROXY_KEYS = ("https_proxy", "http_proxy", "no_proxy")
 
 
 def _proxy_env() -> Dict[str, str]:
-    """Explicit proxy variables only. Never read OS-wide proxy settings or a project file."""
+    """Explicit proxy variables read like the standard library: a lowercase name wins, an empty lowercase value
+    cancels the uppercase one, and uppercase HTTP_PROXY is ignored under CGI (httpoxy). Never read OS-wide
+    proxy settings or a project file."""
     found: Dict[str, str] = {}
-    for key in _PROXY_KEYS:
-        value = os.environ.get(key) or os.environ.get(key.upper()) or ""
+    lower: Dict[str, str] = {}
+    for name, value in os.environ.items():
+        key = name.lower()
+        if key not in _PROXY_KEYS:
+            continue
+        if name == key:
+            lower[key] = value
+        elif value.strip():
+            found[key] = value.strip()
+    if "REQUEST_METHOD" in os.environ:
+        found.pop("http_proxy", None)
+    for key, value in lower.items():
         if value.strip():
             found[key] = value.strip()
+        else:
+            found.pop(key, None)
     return found
 
 
 def _proxy_address(value: str) -> Optional[str]:
-    """An http(s) proxy as scheme://host:port, or None when unusable. Credentials are never echoed."""
+    """An http:// proxy rebuilt as http://[userinfo@]host[:port], or None when unusable.
+
+    urllib cannot speak TLS to a proxy, so an https:// proxy URL would send its credentials in clear text: refused.
+    Paths, queries, fragments and control characters are refused, and the address is rebuilt from its parts, so
+    the proxy shown is the proxy used, here and in child tools."""
+    raw = value.strip()
+    if not raw or re.search(r"[\s\x00-\x1f\\]", raw):
+        return None
     try:
-        p = urllib.parse.urlsplit(value if "://" in value else "http://" + value)
-        p.port  # noqa: B018 - raises on a malformed port
+        p = urllib.parse.urlsplit(raw if "://" in raw else "http://" + raw)
+        port = p.port
     except ValueError:
         return None
-    if p.scheme not in {"http", "https"} or not p.hostname or p.path not in {"", "/"} or p.query:
+    if p.scheme != "http" or not p.hostname or p.path not in {"", "/"} or p.query or p.fragment:
         return None
-    return value if "://" in value else "http://" + value
+    userinfo = p.netloc.rpartition("@")[0] if "@" in p.netloc else ""
+    host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+    return f"http://{userinfo + '@' if userinfo else ''}{host}{':' + str(port) if port else ''}"
 
 
 def proxy_status() -> Dict[str, Any]:
@@ -267,23 +290,28 @@ def proxy_status() -> Dict[str, Any]:
     return status
 
 
+_LAN_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa", ".localdomain")
+
+
 def _proxies_for(url: str) -> Dict[str, str]:
-    """Per-hop proxy map. Empty means direct. Loopback, private and NO_PROXY hosts stay direct."""
+    """Per-hop proxy for this URL's own scheme only. Empty means direct (with the strict local DNS check).
+    Loopback, private, single-label LAN names and NO_PROXY hosts stay direct."""
     status = proxy_status()
     if not status["active"]:
         return {}
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    parts = urllib.parse.urlsplit(url)
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower().rstrip(".")
     try:
         if not ipaddress.ip_address(host).is_global:
             return {}
     except ValueError:
-        if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".localhost", ".internal")):
+        if "." not in host or host == "localhost" or host.endswith(_LAN_SUFFIXES):
             return {}
     env = _proxy_env()
     if env.get("no_proxy") and urllib.request.proxy_bypass_environment(host, {"no": env["no_proxy"]}):
         return {}
-    return {scheme: _proxy_address(env[scheme + "_proxy"]) or "" for scheme in ("http", "https")
-            if env.get(scheme + "_proxy") and _proxy_address(env[scheme + "_proxy"])}
+    address = _proxy_address(env.get(scheme + "_proxy", "")) if scheme in ("http", "https") else None
+    return {scheme: address} if address else {}
 
 
 def proxy_opener(url: str, *handlers: Any) -> Tuple[Any, bool]:
@@ -296,8 +324,8 @@ def proxy_hint() -> str:
     """One sentence for network failures. Empty when proxies are neither set nor relevant."""
     status = proxy_status()
     if status.get("unsupported"):
-        return (f"检测到 {'、'.join(status['unsupported'])}，但免费层只支持 http:// 或 https:// 代理，"
-                "请改用 HTTP 代理端口。")
+        return (f"检测到 {'、'.join(status['unsupported'])}，但免费层只支持 http:// 代理地址。到网站的连接仍是 HTTPS；"
+                "https:// 代理地址会让 Python 明文发送代理密码，SOCKS 代理请换成 HTTP 代理端口。")
     if status["detected"] and status["mode"] == "off" and any(k != "NO_PROXY" for k in status["detected"]):
         return f"检测到代理环境变量，但 {PROXY_SWITCH}=off 让免费层直连。代理型网络请去掉该设置。"
     if status["active"]:

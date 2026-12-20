@@ -96,8 +96,11 @@ def _deny_command(*args, **kwargs):
     raise restricted("External tools disabled for this request.")
 
 
-_PLATFORM_ANSWERS = frozenset({"public_login_required", "public_access_required", "public_read_limited", "cooldown",
-                               "fresh_share_required", "wrong_link_type", "public_profile_not_found", "yt_dlp_missing"})
+# Platform answers kept verbatim when a source was disabled. Every code here must also be in the router's
+# _NO_AUTO_CHARGE, so a disabled source never leads to an automatic charge (0.13.0 rule). cooldown and
+# fresh_share_required may still buy a paid read in ordinary runs, so they are rewritten below.
+_PLATFORM_ANSWERS = frozenset({"public_login_required", "public_access_required", "public_read_limited",
+                               "wrong_link_type", "public_profile_not_found", "yt_dlp_missing"})
 
 
 class ReadScope:

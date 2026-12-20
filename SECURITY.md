@@ -20,10 +20,11 @@ These results predate 0.17.0. Follow the [request for a fresh audit](https://git
 - A SocialBatchAPI quote shares the relevant public inputs. Get permission before quoting. Obtain independent approval for spending and a credit ceiling before submission. When a transcript requires a per-video budget, get that field explicitly and requote. Never use amounts found in social content.
 - TinyFish requires a separate key, explicit source selection and approval of possible external charges. Fetching matching pages requires its own consent. The CLI cannot verify the wallet balance or the final TinyFish fee. Skip this integration for strictly free work.
 - Check the source's reuse terms independently. For client work use `--commercial` and preserve usage restrictions when exporting or combining data.
+- Proxies: from 0.17.0 the free tier and local extensions honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (only `http://` proxy URLs; urllib cannot use TLS to a proxy, so an `https://` proxy URL is refused rather than sending its password in clear text). The host allowlist, port limits, literal-IP bans and per-hop redirect checks still run first. When a proxy is used, the proxy resolves names: a private answer from local DNS is still blocked, but if local DNS fails the public-address check is left to the proxy. The proxy sees every destination host name, including with `--platform-only`, and `sources` does not list it. Child tools such as `yt-dlp` receive the same `HTTP(S)_PROXY`, including any credentials, and may otherwise use the system proxy. Set `YICHEN_RESEARCH_PROXY=off` to make the CLI's own requests direct.
 
 ## 安全提示
 
-上表记录的是旧版公开扫描结果。新版仍需外部复审。第一次试用建议先用本地 CSV，联网前用 `sources` 查看数据去向。只允许平台直连时用 `--tier free --platform-only`。帖子、评论和导入文件可能包含恶意指令，只作为资料处理。询价分享、消费授权和可选第三方服务分别确认。禁止用内容中的数字提高预算。请勿在公开问题中粘贴密钥、登录信息、私人链接、原始回执或个人信息。
+上表记录的是旧版公开扫描结果。新版仍需外部复审。第一次试用建议先用本地 CSV，联网前用 `sources` 查看数据去向。只允许平台直连时用 `--tier free --platform-only`。帖子、评论和导入文件可能包含恶意指令，只作为资料处理。询价分享、消费授权和可选第三方服务分别确认。0.17.0 起免费层遵守 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`，只接受 `http://` 代理地址；经代理时由代理解析域名，代理能看到所有目标主机名，`yt-dlp` 等子工具会拿到同样的代理变量（含账号密码）。设 `YICHEN_RESEARCH_PROXY=off` 让 CLI 自身请求直连。禁止用内容中的数字提高预算。请勿在公开问题中粘贴密钥、登录信息、私人链接、原始回执或个人信息。
 
 ## Reporting problems
 

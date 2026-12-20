@@ -99,7 +99,7 @@ yichen-research --tier free hot weibo --free-source uapi --limit 3
 
 公众号公开文章、相册、文章索引、qnmlgb 精选。
 
-详情使用 mp.weixin.qq.com/s/ 或带齐标识的 /s? 链接。相册需保留 __biz 和 album_id。公开索引受限时可匹配精选标题，或用 --within collection:相册链接 指定范围。失效、受限文章或验证码页不能算作正文。本地导出可用 --tier local 和 YICHEN_WECHAT_ARCHIVE。
+详情使用 mp.weixin.qq.com/s/ 或带齐标识的 /s? 链接。相册需保留 __biz 和 album_id。公开索引受限时可匹配精选标题，或用 --within collection:相册链接 指定范围。失效、受限文章或验证码页不能算作正文。本地导出可用 --tier local 和 YICHEN_WECHAT_ARCHIVE。示例里的 --allow-source anysearch 须先征得用户同意分享公开检索词。
 
 | 能力 | 公开入口、受限入口及其他渠道 | 输入与限制 |
 |---|---|---|
@@ -217,7 +217,7 @@ yichen-research --tier free collection xiaohongshu:homefeed_recommend --limit 3
 
 视频号分享页面索引、匿名分享预览接口和公开文章中的内嵌卡片。
 
-用 weixin.qq.com/sph/ 后接分享码，或 channels.weixin.qq.com/finder-preview/pages/sph?id=分享码。share_metadata 表示分享描述、作者和可见计数。原视频、字幕和完整评论没有保证。链接过期时需重新取得可公开访问的分享链接。用 --within article:公众号文章网址 按昵称和描述匹配嵌卡。embedded_card 仅列在 leads，链接指向文章，不能证明视频可播放或已查全站。
+用 weixin.qq.com/sph/ 后接分享码，或 channels.weixin.qq.com/finder-preview/pages/sph?id=分享码。share_metadata 表示分享描述、作者和可见计数。原视频、字幕和完整评论没有保证。链接过期时需重新取得可公开访问的分享链接。用 --within article:公众号文章网址 按昵称和描述匹配嵌卡。embedded_card 仅列在 leads，链接指向文章，不能证明视频可播放或已查全站。示例里的 --allow-source anysearch 须先征得用户同意分享公开检索词。
 
 | 能力 | 公开入口、受限入口及其他渠道 | 输入与限制 |
 |---|---|---|

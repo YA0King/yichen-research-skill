@@ -1,11 +1,20 @@
 """Explicit SocialBatchAPI planning, separate from the offline search planner."""
 import re
 
-from .core.products import SEARCH_PRODUCTS
+from .core.products import PRODUCTS, SEARCH_PRODUCTS
 from .providers.social_free.catalog import normalize_platform, to_sba_platform
 from .providers.social_tiered.search_scope import canonical_queries
 
 LIST_GOALS = {product: mode for mode, product in SEARCH_PRODUCTS.items() if mode != "posts"}
+# The planner's own goal names. Three products have other names there, so accept the product IDs
+# that matrix and SKILL.md show and send the planner's name. Unknown names never reach the server,
+# which would report them as an unsupported product.
+PLANNER_GOALS = ("profile", "titles", "posts", "content", "comments", "metrics", "transcript",
+                 "search", "search_accounts", "collection", "trending")
+GOAL_ALIASES = {"search_posts": "search", "account_posts": "posts", "post": "content"}
+# Public price-list fields for the page size of single-list purchases.
+_PAGE_FIELDS = {"search": "search", "search_accounts": "account_search",
+                "collection": "collection", "trending": "trending"}
 _ACCOUNTS = r"账号|帐号|用户|博主|达人|创作者|频道|\b(?:accounts?|users?|creators?|channels?)\b"
 _POSTS = r"作品|视频(?!号)|笔记|帖子|文章|\b(?:posts?|videos?)\b"
 _LIST_HINTS = {
@@ -60,12 +69,79 @@ def _list_request(body):
     body["platform"] = to_sba_platform(body["platform"])
 
 
+def _planner_goals(body):
+    """Translate product IDs to planner goals. Reject unknown names before sharing the request."""
+    for key in ("goal", "choice"):
+        value = body.get(key)
+        if value is None:
+            continue
+        goal = GOAL_ALIASES.get(value, value)
+        if goal not in PLANNER_GOALS:
+            names = "、".join(f"{name}（{spec.label}）" for name, spec in PRODUCTS.items())
+            raise ValueError(f"--{key} 不认识 {value!r}，请求未发送。可用九类产品名：{names}。"
+                             "服务端原名 search、posts、content、titles、metrics 也可以用。")
+        body[key] = goal
+
+
+def _positive(value):
+    return type(value) is int and value > 0
+
+
+def _price_row(client, platform):
+    """One public price row. Any failure only drops the optional note."""
+    try:
+        prices = client.pricing()
+        rows = prices.get("platforms") if isinstance(prices, dict) else None
+    except Exception:  # noqa: BLE001 - the note is optional and must never block a quote
+        return {}
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list):
+        return {}
+    return next((r for r in rows if isinstance(r, dict) and r.get("platform") == platform), {})
+
+
+def _page_billing(client, result):
+    """Explain when fewer items cost the same as a full page. Never change the request or the plan."""
+    steps = result.get("steps")
+    if result.get("status") != "ready" or not isinstance(steps, list) or len(steps) != 1:
+        return result
+    step = steps[0] if isinstance(steps[0], dict) else {}
+    kind = step.get("kind")
+    if kind == "search" and step.get("search_type") in ("accounts", "collection", "trending"):
+        kind = SEARCH_PRODUCTS[step["search_type"]]
+    wanted, field = result.get("effective_limit"), _PAGE_FIELDS.get(kind)
+    if not field or not _positive(wanted):
+        return result
+    unit, cap = step.get("billing_unit_items"), None
+    if not _positive(unit) or kind == "search":
+        row = _price_row(client, result.get("platform"))
+        unit = unit if _positive(unit) else row.get(field + "_unit_items")
+        cap = row.get(field + "_max_items")
+    if not _positive(unit) or wanted % unit == 0:
+        return result
+    pages = -(-wanted // unit)
+    full = min(pages * unit, cap) if _positive(cap) else pages * unit
+    if full <= wanted:
+        return result
+    credits = step.get("max_credits") if _positive(step.get("max_credits")) else result.get("reserved_credits")
+    price = f"（{credits} 积分）" if _positive(credits) else ""
+    note = (f"按页计费：每页最多 {unit} 条。要 {wanted} 条和要 {full} 条的预留与最高扣费相同{price}。"
+            f"需要更多样本时把 --limit 改成 {full} 重新询价，不加价。")
+    return dict(result, page_billing=dict(requested_items=wanted, items_per_page=unit, pages=pages,
+                                          same_price_up_to=full, note=note))
+
+
 def _quote(client, body, check_reuse):
     result = client.plan(body, check_reuse=True) if check_reuse else client.plan(body)
     goal = body.get("goal")
     if goal in LIST_GOALS:
         mode = LIST_GOALS[goal]
         steps = result.get("steps") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("status") not in (None, "ready") and not steps:
+            # A refusal without an executable step buys nothing. Keep the planner's reason and
+            # alternatives instead of replacing them with a generic stop.
+            return annotate_steps(result)
         step = steps[0] if isinstance(steps, list) and len(steps) == 1 else None
         if (not isinstance(step, dict) or result.get("goal", goal) != goal
                 or result.get("platform", body["platform"]) != body["platform"]
@@ -74,6 +150,13 @@ def _quote(client, body, check_reuse):
                         (step.get("kind") == "search" and step.get("search_type") == mode))
                 or step.get("search_type", mode) != mode):
             raise ValueError(f"服务端未确认所需产品，已停止。请核对 --goal {goal} 并使用支持该产品的服务重新询价。")
+    if isinstance(result, dict):
+        if (result.get("status") != "ready" and goal == "posts" and body.get("query")
+                and not body.get("targets")):
+            # "posts" reads like post search, but the planner means an account's post list.
+            result = dict(result, hint="--goal posts 指账号作品列表，需要用 --target 指定账号。"
+                                       "按关键词搜作品请用 --goal search_posts。")
+        result = _page_billing(client, result)
     return annotate_steps(result)
 
 TEXT = ("intent", "query", "platform", "goal", "choice", "sort", "title_contains")
@@ -199,6 +282,7 @@ def _execute(client, args):
             body["targets"] = args.target
     if args.check_reuse and args.tier != "sba":
         raise ValueError("--check-reuse requires --tier sba.")
+    _planner_goals(body)
     _list_request(body)
     budget = body.get("budget_credits")
     if budget is not None and budget < 1:

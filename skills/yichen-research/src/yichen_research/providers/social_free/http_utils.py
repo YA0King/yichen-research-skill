@@ -266,7 +266,8 @@ def _proxy_address(value: str) -> Optional[str]:
         port = p.port
     except ValueError:
         return None
-    if p.scheme != "http" or not p.hostname or p.path not in {"", "/"} or p.query or p.fragment:
+    if (p.scheme != "http" or not p.hostname or p.path not in {"", "/"} or p.query or p.fragment
+            or port == 0):
         return None
     userinfo = p.netloc.rpartition("@")[0] if "@" in p.netloc else ""
     host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
@@ -280,7 +281,8 @@ def proxy_status() -> Dict[str, Any]:
     mode = "off" if mode in {"off", "0", "false", "no", "direct"} else "env"
     proxies = {k[:-6]: v for k, v in env.items() if k != "no_proxy"}
     usable = {scheme: url for scheme, url in ((s, _proxy_address(v)) for s, v in proxies.items()) if url}
-    shown = {scheme: safe_url_for_log(url).rstrip("/") for scheme, url in usable.items()}
+    # Rebuilt addresses always start with http://. Drop userinfo; IPv6 hosts keep their brackets.
+    shown = {scheme: "http://" + url[len("http://"):].rpartition("@")[2] for scheme, url in usable.items()}
     status: Dict[str, Any] = {"mode": mode, "detected": sorted(k.upper() for k in env),
                               "active": mode == "env" and bool(usable), "proxies": shown,
                               "switch": PROXY_SWITCH}
@@ -324,8 +326,9 @@ def proxy_hint() -> str:
     """One sentence for network failures. Empty when proxies are neither set nor relevant."""
     status = proxy_status()
     if status.get("unsupported"):
-        return (f"检测到 {'、'.join(status['unsupported'])}，但免费层只支持 http:// 代理地址。到网站的连接仍是 HTTPS；"
-                "https:// 代理地址会让 Python 明文发送代理密码，SOCKS 代理请换成 HTTP 代理端口。")
+        return (f"检测到 {'、'.join(status['unsupported'])}，但无法使用：免费层只支持 http://主机:端口 形式的代理地址，"
+                "不带路径，账号密码要百分号编码。到网站的连接仍是 HTTPS；https:// 代理地址会让 Python 明文发送代理密码，"
+                "SOCKS 代理请换成 HTTP 代理端口。")
     if status["detected"] and status["mode"] == "off" and any(k != "NO_PROXY" for k in status["detected"]):
         return f"检测到代理环境变量，但 {PROXY_SWITCH}=off 让免费层直连。代理型网络请去掉该设置。"
     if status["active"]:

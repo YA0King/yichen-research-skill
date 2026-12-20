@@ -146,7 +146,7 @@ def _page_billing(client, result):
                                           same_price_up_to=full, note=note))
 
 
-def _quote(client, body, check_reuse):
+def _quote(client, body, check_reuse, *, notes=True):
     result = client.plan(body, check_reuse=True) if check_reuse else client.plan(body)
     goal = body.get("goal")
     if goal in LIST_GOALS:
@@ -170,7 +170,7 @@ def _quote(client, body, check_reuse):
             # "posts" reads like post search, but the planner means an account's post list.
             result = dict(result, hint="--goal posts 指账号作品列表，需要用 --target 指定账号。"
                                        "按关键词搜作品请用 --goal search_posts。")
-        result = _page_billing(client, result)
+        result = _page_billing(client, result) if notes else result
     return annotate_steps(result)
 
 TEXT = ("intent", "query", "platform", "goal", "choice", "sort", "title_contains")
@@ -312,7 +312,7 @@ def _execute(client, args):
     if not re.fullmatch(r"[a-f0-9]{64}", args.plan_id) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{8,90}", args.request_id):
         raise ValueError("Invalid --plan-id or --request-id.")
     if body.get("goal") in LIST_GOALS:
-        checked = _quote(client, body, args.check_reuse)
+        checked = _quote(client, body, args.check_reuse, notes=False)  # a re-check before running needs no note
         if checked.get("plan_id") != args.plan_id or checked.get("status") != "ready":
             raise ValueError("计划已变化或当前不可执行，请按原 --goal 重新询价并确认。")
     return annotate_steps(client.run_plan(dict(body, plan_id=args.plan_id, request_id=args.request_id, max_credits=args.max_credits)))

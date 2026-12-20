@@ -35,10 +35,15 @@ class ProxyAddress(unittest.TestCase):
         self.assertEqual(http._proxy_address("http://u:p%40ss@Proxy.Example:3128/"), "http://u:p%40ss@proxy.example:3128")
         self.assertEqual(http._proxy_address("proxy.example:8080"), "http://proxy.example:8080")
         self.assertEqual(http._proxy_address("http://[::1]:7897"), "http://[::1]:7897")
-        with env(HTTPS_PROXY="http://u:secret@proxy.example:3128"):
-            status = http.proxy_status()
-            self.assertTrue(status["active"])
-            self.assertNotIn("secret", repr(status))
+        self.assertIsNone(http._proxy_address("http://proxy.example:0"))
+        for value, shown in (("http://u:secret@proxy.example:3128", "http://proxy.example:3128"),
+                             ("http://proxy.example:3128", "http://proxy.example:3128"),
+                             ("http://u:secret@[::1]:7897", "http://[::1]:7897")):
+            with self.subTest(value=value), env(HTTPS_PROXY=value):
+                status = http.proxy_status()
+                self.assertTrue(status["active"])
+                self.assertEqual(status["proxies"], {"https": shown})
+                self.assertNotIn("secret", repr(status) + http.proxy_hint())
 
 
 class ProxyVariables(unittest.TestCase):
@@ -71,6 +76,31 @@ class ProxyVariables(unittest.TestCase):
     def test_switch_off_is_direct(self):
         with env(HTTPS_PROXY="http://proxy.example:3128", YICHEN_RESEARCH_PROXY="off"):
             self.assertEqual(http._proxies_for("https://www.bilibili.com/"), {})
+
+
+class RunPlanSkipsNotes(unittest.TestCase):
+    def test_run_plan_recheck_never_fetches_prices(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from yichen_research.cli import main
+        from yichen_research.providers.social_sba.client import SocialBatchClient
+        calls = []
+
+        def fake(method, path, **kwargs):
+            calls.append(path)
+            if path == "/v1/plan":
+                return 200, {"status": "ready", "goal": "search_accounts", "platform": "douyin", "plan_id": "f" * 64,
+                             "effective_limit": 5, "steps": [{"kind": "search_accounts", "search_type": "accounts",
+                                                              "billing_unit_items": 20, "max_credits": 60}]}
+            return 200, {"status": "queued"}
+        args = ["--tier", "sba", "run-plan", "--goal", "search_accounts", "--platform", "douyin", "--query", "coffee",
+                "--limit", "5", "--plan-id", "f" * 64, "--request-id", "test-run-1", "--max-credits", "60", "--confirm"]
+        with patch.dict(os.environ, {"SOCIALBATCH_API_KEY": "sk_test_fixture"}), \
+                patch.object(SocialBatchClient, "_request", side_effect=fake), \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(main(args), 0)
+        self.assertIn("/v1/plan/run", calls)
+        self.assertNotIn("/v1/pricing", calls)
 
 
 class DisabledSourceNeverCharges(unittest.TestCase):

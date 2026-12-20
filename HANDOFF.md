@@ -1,3 +1,18 @@
+# 分支 fix/yr-free-review-1221（免费层复盘，基于 5a9e107，未提交）
+
+- 来源：云天明 0.16.0 三天评测。任务说明与回执在 `/Users/yichen-mini/socialbatchapi/work/yuntianming-review-1221/free-tier-brief.md`、`free/`、`free/p1/`。
+- 代理：免费层与 local_ext 改为遵守 HTTPS_PROXY/HTTP_PROXY/NO_PROXY（不读系统代理），`YICHEN_RESEARCH_PROXY=off` 恢复直连。白名单与逐跳策略照旧先行，代理下本地 DNS 能解析时仍拦内网地址。连接失败写入 `network` 字段与 `network_unreachable` 警告。
+- analyze-comments 直接读 `comments` 的 JSON（免费/付费同结构），免费 Reddit 仍限非商用。
+- yt-dlp：识别当前 Python 目录、VIRTUAL_ENV、`python -m yt_dlp` 和 `YICHEN_RESEARCH_YTDLP`。缺工具报 `yt_dlp_missing`，YouTube 人机验证报 `public_login_required`，详情加 `platform_bot_check`。
+- doctor：写明抽测范围（实测 x/93 格）、每行未测能力与红灯原因，视频号未授权索引时标“未抽测”，公众号改抽热榜。新增 `--probe search`，并显示代理与 yt-dlp 来源（不输出本机路径）。
+- LinkedIn：默认搜索结果标 `linkedin_jobs_default` 与 `result_kind=job_posting`。
+- 索引关闭时保留平台原码（如微博 `public_login_required`），文案写明 `--allow-source anysearch`。拦截原因区分 opt_in、redirect、strict、no_index。
+- 热榜：用户请求 limit>30 失败时按 20 重取一次（限流不重试），条数不足标 `limit_capped`。B站评论 HTTP 412 改报 `public_read_limited` 并附建议。详情 412 仍降级到 UAPI，即 777fc27 的设计。
+- 链接类型：账号链接查作品/评论、B站作品链接查账号，在发请求前返回 `wrong_link_type`。router `_NO_AUTO_CHARGE` 与 gap_review `_RESTRICTED` 已加该码。
+- 小红书 xsec_token、微博登录、视频号分享链接的报错改为写明缺什么、去哪拿。
+- 验证：`test_offline.py` 918 项通过（基线 881），网络尝试 0 次；`package_skill.py --check` 一致。新增用例见 tests/test_{proxy_environment,comment_envelope_input,ytdlp_detection,free_review_1221}.py。
+- 未改：版本号、CHANGELOG、付费层文件。README 与 SKILL.md 只补了免费层段落，主会话合并时注意同文件冲突。
+
 # Yichen Research 0.16.0
 
 - 文字稿提示 `needs_transcript_budget` 时沿用原清单补填单条预算，重新询价后再确认整单。TinyFish 单次搜索必须另行接受潜在扣费。

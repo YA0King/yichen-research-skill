@@ -28,7 +28,7 @@ _RETRY = {"yt_dlp_missing", "public_search_limited", "public_search_unavailable"
 _RESTRICTED = {"public_login_required", "public_access_required", "public_identity_mismatch",
                "public_index_disabled", "browser_gate", "invalid_target", "invalid_query",
                "unsupported_filter", "public_profile_not_found", "fresh_share_required",
-               "official_quota_unavailable", "private", "share_unavailable"}
+               "official_quota_unavailable", "private", "share_unavailable", "wrong_link_type"}
 _ELIGIBLE = "符合条件的新账号通过 Google 登录可获免费试用积分，到账以账户为准。"
 PRICING = "https://socialbatchapi.com/zh/pricing"
 _SELECTOR = re.compile(r"g1\.[1-9]\d{0,5}(?:-[1-9]\d{0,5}){0,99}\.[0-9a-f]{32}", re.ASCII)

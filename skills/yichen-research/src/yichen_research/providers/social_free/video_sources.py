@@ -8,7 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from ...core.interface import NormalizedItem
 from ...core.normalize import clean_text, extract_metrics, normalize_timestamp
-from .http_utils import CmdRunner, HttpTransport, run_ytdlp_json
+from .http_utils import CmdRunner, HttpTransport, run_ytdlp_json, ytdlp_failure
+from .discovery import PublicSourceError
 from .public_data import load, require
 from .quality import visible_body
 from .recovery import Result
@@ -95,7 +96,8 @@ def youtube_comments(target: str, limit: int, include_replies: bool, sort: str, 
     args = f"youtube:comment_sort={order};max_comments={budget+children},{budget},{children},5,{2 if include_replies else 1}"
     data = run_ytdlp_json(url, cmd_runner=runner, extra_args=_FLAGS + [
         "--write-comments", "--extractor-args", args], timeout=55)
-    require(data, "public_access_required")
+    if not data:
+        raise PublicSourceError(*ytdlp_failure())
     require(data.get("id") == vid)
     rows = [row for row in data.get("comments") or [] if isinstance(row, dict)
             and visible_body(row.get("text")) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,180}", str(row.get("id") or ""))]
@@ -137,7 +139,8 @@ def video_metadata(platform: str, target: str, runner: CmdRunner) -> Result:
     match = re.fullmatch(pattern, target)
     require(match, "invalid_target")
     data = run_ytdlp_json(target, cmd_runner=runner, extra_args=_FLAGS)
-    require(data, "public_access_required")
+    if not data:
+        raise PublicSourceError(*ytdlp_failure())
     require(str(data.get("id")) == match[1])
     title, desc = visible_body(data.get("title")), visible_body(data.get("description"))
     require(title or desc, "empty_result")

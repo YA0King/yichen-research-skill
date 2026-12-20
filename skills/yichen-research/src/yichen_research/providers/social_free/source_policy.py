@@ -61,12 +61,14 @@ def check_hop(url, previous=None):
         origin = (urlsplit(previous).hostname or "").lower().rstrip(".")
         if origin != host and (entry or origin in SOURCES):
             active.blocked.add((entry or SOURCES[origin])[0])
+            active.reasons.setdefault((entry or SOURCES[origin])[0], "redirect")
             raise restricted("Cross-service redirects are disabled for auxiliary sources.")
     if not entry:
         if active.strict:
             from .http_utils import _ALLOWED_OUTBOUND_HOST_RE
             if not _ALLOWED_OUTBOUND_HOST_RE.search(host):
                 active.blocked.add("external")
+                active.reasons.setdefault("external", "strict")
                 raise restricted("Only platform requests are allowed.")
         return
     name = entry[0]
@@ -76,6 +78,9 @@ def check_hop(url, previous=None):
                or (name == "getdaytrends" and active.board != "global-links"))
     if blocked:
         active.blocked.add(name)
+        active.reasons.setdefault(name, "strict" if active.strict else
+                                  "opt_in" if name in OPT_IN and name not in active.allowed else
+                                  "no_index" if active.no_index else "policy")
         raise restricted("Source disabled by the current sharing policy: " + name)
     active.attempted.append(name)
 
@@ -89,6 +94,10 @@ def guarded(transport):
 
 def _deny_command(*args, **kwargs):
     raise restricted("External tools disabled for this request.")
+
+
+_PLATFORM_ANSWERS = frozenset({"public_login_required", "public_access_required", "public_read_limited", "cooldown",
+                               "fresh_share_required", "wrong_link_type", "public_profile_not_found", "yt_dlp_missing"})
 
 
 class ReadScope:
@@ -106,19 +115,46 @@ class ReadScope:
             self.allowed.add(self.explicit)
         self.attempted = []
         self.blocked = set()
+        self.reasons = {}
 
     def begin(self, platform):
         self.attempted.clear()
         self.blocked.clear()
+        self.reasons.clear()
         return not (platform == "reddit" and self.commercial)
+
+    def blocked_message(self):
+        """Name what was switched off and the one flag that switches it on."""
+        names = sorted(self.blocked)
+        why = {n: self.reasons.get(n, "policy") for n in names}
+        group = lambda reason: [n for n in names if why[n] == reason]  # noqa: E731
+        parts = []
+        if group("opt_in"):
+            parts.append("This lookup needs " + ", ".join(group("opt_in")) + ", which is off by default (anonymous, free). "
+                         "Add " + " ".join("--allow-source " + n for n in group("opt_in")) + " and retry.")
+        if group("redirect"):
+            parts.append(", ".join(group("redirect")) + " redirected to another service, which is never followed. "
+                         "The source may have moved; retry later.")
+        if group("strict"):
+            parts.append("--platform-only or --commercial disabled " + ", ".join(group("strict")) + ".")
+        if group("no_index"):
+            parts.append("--no-index disabled " + ", ".join(group("no_index")) + ".")
+        if group("policy"):
+            parts.append("The current source policy disabled " + ", ".join(group("policy")) + ". See sources.")
+        return " ".join(parts) or "An auxiliary source was disabled. See sources."
 
     def finish(self, items, meta, errors, warnings):
         if self.blocked:
             warnings.extend("source_disabled:" + name for name in sorted(self.blocked))
             if not items:
                 for err in errors:
-                    if err["code"] not in ("invalid_target", "unsupported_filter"):
-                        err.update(code="source_restricted", message="An auxiliary source was disabled. See sources.")
+                    # A platform's own answer (login wall, rate limit, wrong link) is the real cause. Keep it.
+                    if err["code"] in _PLATFORM_ANSWERS:
+                        err["message"] = f"{err.get('message') or ''} {self.blocked_message()}".strip()
+                    elif err["code"] not in ("invalid_target", "unsupported_filter"):
+                        cause = err["code"]
+                        err.update(code="source_restricted", message=self.blocked_message() + (
+                            f" Other routes ended with {cause}." if cause != "source_restricted" else ""))
         backend = str(meta.get("backend") or "")
         chain = list(dict.fromkeys(self.attempted))
         stamp = utc_now_iso()
@@ -207,6 +243,8 @@ def scoped(fn):
             if parent:
                 parent.attempted.extend(scope.attempted)
                 parent.blocked.update(scope.blocked)
+                for name, reason in scope.reasons.items():
+                    parent.reasons.setdefault(name, reason)
     return run
 
 

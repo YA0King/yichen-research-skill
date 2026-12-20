@@ -58,7 +58,9 @@ If access is limited, use the CSV above for offline analysis. For X, a public po
 
 > Use yichen-research. Run the bundled `scripts/run.py` with `--version`, then with `matrix --platform tiktok --format markdown`. Show me the version and available TikTok operations. Stay offline.
 
-The core uses the Python standard library. Some live sources require `yt-dlp`, a platform API or an authorized local tool.
+The core uses the Python standard library. Some live sources require `yt-dlp`, a platform API or an authorized local tool. `yt-dlp` may live in the Python or virtualenv that runs this tool, or at an absolute path set in `YICHEN_RESEARCH_YTDLP`.
+
+The free tier honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, never OS-wide proxy settings. On proxy-only hosts or containers set these first. `YICHEN_RESEARCH_PROXY=off` forces direct connections. On connection failures the `network` field names the hosts and the proxy state. `doctor --live` samples one cell per platform; `doctor --live --probe search` samples keyword post search on all 16.
 
 ### Install without npx
 

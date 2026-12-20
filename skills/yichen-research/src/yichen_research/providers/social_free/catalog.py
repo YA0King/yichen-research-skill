@@ -389,3 +389,66 @@ def parse_target_with_platform(target: str, default_platform: Optional[str] = No
                     return "", rest_clean
             return norm, rest_clean
     return def_plat, raw
+
+
+# Unambiguous link shapes only. Anything else is left to the platform readers.
+_X_RESERVED = {"home", "explore", "search", "i", "hashtag", "settings", "notifications", "messages", "login",
+               "signup", "tos", "privacy", "intent", "share", "compose"}
+_IG_RESERVED = {"p", "reel", "reels", "tv", "explore", "stories", "accounts", "direct", "about", "developer"}
+_PROFILE_LINKS = {
+    "bilibili": (r"space\.bilibili\.com", r"/\d{1,20}(?:/(?:video|dynamic|upload/video)?)?"),
+    "x": (r"(?:www\.|mobile\.)?(?:x|twitter)\.com", r"/[A-Za-z0-9_]{1,15}(?:/(?:with_replies|media|likes))?"),
+    "tiktok": (r"(?:www\.|m\.)?tiktok\.com", r"/@[\w.-]{1,30}"),
+    "threads": (r"(?:www\.)?threads\.(?:com|net)", r"/@[\w.]{1,30}(?:/(?:replies|reposts|media))?"),
+    "instagram": (r"(?:www\.)?instagram\.com", r"/[\w.]{1,30}(?:/(?:reels|tagged))?"),
+    "youtube": (r"(?:www\.|m\.)?youtube\.com", r"/(?:@[\w.-]{1,100}|channel/UC[\w-]{22}|c/[\w.-]+|user/[\w.-]+)"
+                                               r"(?:/(?:videos|shorts|streams|featured|about))?"),
+    "weibo": (r"(?:www\.)?weibo\.com|m\.weibo\.cn", r"/(?:u/)?\d{5,12}"),
+    "reddit": (r"(?:www\.|old\.)?reddit\.com", r"/(?:user|u)/[\w-]{1,30}(?:/(?:submitted|comments))?"),
+    "linkedin": (r"(?:www\.)?linkedin\.com", r"/(?:in|company)/[^/]{1,120}"),
+    "douyin": (r"(?:www\.)?douyin\.com", r"/user/[\w-]{6,100}"),
+    "xiaohongshu": (r"(?:www\.)?(?:xiaohongshu|rednote)\.com", r"/user/profile/[0-9a-f]{24}"),
+    "kuaishou": (r"(?:www\.)?kuaishou\.com", r"/profile/[\w-]{4,40}"),
+}
+_POST_LINKS = {
+    "bilibili": (r"(?:www\.|m\.)?bilibili\.com", r"/video/(?:BV[0-9A-Za-z]{10}|av\d+)"),
+    "x": (r"(?:www\.|mobile\.)?(?:x|twitter)\.com", r"/[A-Za-z0-9_]{1,15}/status/\d+(?:/.*)?"),
+    "tiktok": (r"(?:www\.|m\.)?tiktok\.com", r"/@[\w.-]{1,30}/(?:video|photo)/\d+"),
+    "threads": (r"(?:www\.)?threads\.(?:com|net)", r"/@[\w.]{1,30}/post/[\w-]+(?:/.*)?"),
+    "instagram": (r"(?:www\.)?instagram\.com", r"/(?:[\w.]{1,30}/)?(?:p|reel|tv)/[\w-]+"),
+    "youtube": (r"(?:www\.|m\.)?youtube\.com", r"/(?:watch|shorts/[\w-]{11}|live/[\w-]{11})"),
+    "douyin": (r"(?:www\.)?douyin\.com", r"/(?:video|note)/\d+"),
+    "xiaohongshu": (r"(?:www\.)?(?:xiaohongshu|rednote)\.com", r"/(?:explore|discovery/item)/[0-9a-f]{24}"),
+    "reddit": (r"(?:www\.|old\.)?reddit\.com", r"/(?:r/[\w-]+/)?comments/[a-z0-9]+(?:/.*)?"),
+    "kuaishou": (r"(?:www\.)?kuaishou\.com", r"/short-video/[\w-]+"),
+}
+
+
+def link_kind(platform: str, value: str) -> str:
+    """'profile', 'post' or '' for a full public link. Bare IDs and unknown shapes return ''."""
+    if not isinstance(value, str) or not value.lower().startswith(("http://", "https://")):
+        return ""
+    try:
+        p = urlparse(value.strip())
+    except ValueError:
+        return ""
+    host, path = (p.hostname or "").lower(), p.path.rstrip("/") or "/"
+    for kind, table in (("post", _POST_LINKS), ("profile", _PROFILE_LINKS)):
+        rule = table.get(platform)
+        if rule and re.fullmatch(rule[0], host) and re.fullmatch(rule[1], path):
+            first = path.split("/")[1].casefold() if path.count("/") >= 1 else ""
+            if kind == "profile" and ((platform == "x" and first in _X_RESERVED)
+                                      or (platform == "instagram" and first in _IG_RESERVED)):
+                return ""
+            if kind == "post" and platform == "youtube" and path == "/watch" and "v=" not in p.query:
+                return ""
+            return kind
+    return ""
+
+
+WRONG_LINK_HINTS = {
+    "profile": "This is an account link, not a post. Use profiles for the account and its recent posts, "
+               "then pass one of its post links to posts or comments.",
+    "post": "This is a post link, not an account. Use posts or comments for it, or pass the author's "
+            "account link to profiles.",
+}

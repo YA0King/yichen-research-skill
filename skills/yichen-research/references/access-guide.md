@@ -116,7 +116,7 @@ yichen-research --tier free hot weibo --free-source uapi --limit 3
 - **补充来源**　公众号文章优先直读。遇到访问限制，保留已核实的链接并说明缺口。
 
 ```sh
-yichen-research --tier free search --query 'wechat:人工智能' --limit 3 --read-limit 2
+yichen-research --tier free search --query 'wechat:人工智能' --allow-source anysearch --limit 3 --read-limit 2
 ```
 
 ## Zhihu (知乎) · `zhihu`
@@ -234,7 +234,7 @@ yichen-research --tier free collection xiaohongshu:homefeed_recommend --limit 3
 - **补充来源**　公开分享预览和文章中的嵌卡均不能替代已失效的原分享。没有合规、免登录的任意用户全站检索保证。
 
 ```sh
-yichen-research --tier free search --query 'wechat_channels:腾讯' --read-limit 2 --limit 3
+yichen-research --tier free search --query 'wechat_channels:腾讯' --allow-source anysearch --read-limit 2 --limit 3
 ```
 
 ## Kuaishou (快手) · `kuaishou`

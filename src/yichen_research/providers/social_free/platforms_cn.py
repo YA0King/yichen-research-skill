@@ -417,6 +417,10 @@ def _bili_view(url_or_id: str, payload: dict, bvid: Optional[str], aid: Optional
     return [item], payload, {"backend": "bilibili_view_detail" if source == "detail" else source}
 
 
+_BILI_412 = ("Bilibili risk control rejected this network (HTTP 412). Requests from this IP are paused; "
+             "wait 15-30 minutes, keep requests slow, or use another network. Free reads never send cookies.")
+
+
 def bilibili_comments(
     url_or_id: str,
     *,
@@ -449,6 +453,8 @@ def bilibili_comments(
     resp = transport("GET", url, _BILI_HEADERS, None, 15.0, True)
     if resp.status == 429:
         raise PublicSourceError("public_read_limited", "Bilibili rate limited.", delay=retry_after(resp.headers))
+    if resp.status == 412:
+        raise PublicSourceError("public_read_limited", _BILI_412, delay=retry_after(resp.headers) or 900)
     if resp.status != 200:
         raise RuntimeError(f"Bilibili reply/main returned HTTP {resp.status}")
     payload = resp.json()
@@ -820,11 +826,16 @@ def _weibo_parse_id(url_or_id: str) -> str:
     raise PublicSourceError("invalid_target", "Expected a Weibo post ID or detail link.")
 
 
+_WEIBO_LOGIN = ("Weibo requires sign-in for this request. Keyword search usually needs a login, which the free tier "
+                "never uses. Without one: hot weibo, a public post link with posts, or profiles with a numeric UID. "
+                "Otherwise use the local tier or a paid supplement.")
+
+
 def _weibo_json(resp: Any) -> Dict[str, Any]:
     if (resp.status in {401, 403} or urllib.parse.urlsplit(resp.url).hostname in
             {"passport.weibo.com", "passport.weibo.cn", "login.sina.com.cn"} or
             re.search(r"<title[^>]*>\s*(?:登录|微博登录|sign in)", resp.text()[:4096], re.I)):
-        raise PublicSourceError("public_login_required", "Weibo requires sign-in for this public request.")
+        raise PublicSourceError("public_login_required", _WEIBO_LOGIN)
     if resp.status == 429:
         raise PublicSourceError("public_read_limited", "Weibo public requests are rate limited.", delay=retry_after(resp.headers))
     if resp.status != 200:
@@ -836,7 +847,7 @@ def _weibo_json(resp: Any) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("ok") in {0, "0"}:
         raise PublicSourceError("public_parse_failed", "Weibo returned no usable data.")
     if payload.get("ok") in {-100, "-100"}:
-        raise PublicSourceError("public_login_required", "Weibo requires sign-in for this public request.")
+        raise PublicSourceError("public_login_required", _WEIBO_LOGIN)
     return payload
 
 
@@ -1908,7 +1919,10 @@ def xiaohongshu_post(
     note_id = match.group(1).lower()
     qs = urllib.parse.parse_qs(parsed.query)
     if not qs.get("xsec_token"):
-        raise PublicSourceError("fresh_share_required", "Missing xsec_token. " + retry)
+        raise PublicSourceError("fresh_share_required", (
+            "This Xiaohongshu note link has no xsec_token, so the note cannot be opened anonymously. "
+            "In the Xiaohongshu app or website choose Share > Copy link, then pass the copied link (it carries "
+            "a fresh xsec_token and expires after a while). Index results and old links usually lack it. ") + retry)
     if len(qs["xsec_token"]) != 1:
         raise PublicSourceError("invalid_target", retry)
     # Forward only note access parameters to the mobile reader, including for RedNote links.
@@ -2178,7 +2192,10 @@ def wechat_channels_post(
     raw = url.strip()
     short_uri = channels_share_id(raw)
     if not short_uri:
-        raise PublicSourceError("unsupported_filter", "Use a public weixin.qq.com/sph/ share link or a finder-preview share URL.")
+        raise PublicSourceError("unsupported_filter", (
+            "Use a Channels share link. In WeChat Channels tap Share > Copy link to get a weixin.qq.com/sph/ link, "
+            "or use a channels.weixin.qq.com/finder-preview/pages/sph?id= share URL. "
+            "channels.weixin.qq.com/web/pages/feed links are not public share links."))
     body = json.dumps({"baseReq": {"generalToken": ""}, "shortUri": short_uri}).encode("utf-8")
     resp = transport(
         "POST",

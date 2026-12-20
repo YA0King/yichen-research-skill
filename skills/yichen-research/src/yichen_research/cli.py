@@ -25,7 +25,7 @@ from .core.matrix import matrix_view, render_matrix
 from .core.attribution import report_products
 from .providers.social_free.catalog import (PLATFORM_FUNCTION_MATRIX, paid_availability,
                                              normalize_platform, parse_target_with_platform)
-from .providers.social_free.http_utils import redact_secrets as _redact_secrets
+from .providers.social_free.http_utils import network_report, redact_secrets as _redact_secrets
 from .providers.social_free.handoff import load_candidates, plan
 from .providers.social_free.routes import SOURCES
 from .providers.social_free import source_policy
@@ -116,6 +116,12 @@ def _deliver(envelope: ResearchEnvelope, args: argparse.Namespace) -> int:
                 raise ValueError("Free Reddit results are non-commercial.")
     original = envelope.items
     delivered = False
+    network = network_report(reset=True)
+    if network and envelope.status in {"failed", "partial"}:
+        envelope.coverage["network"] = network
+        warnings = envelope.coverage.setdefault("warnings", [])
+        if "network_unreachable" not in warnings:
+            warnings.append("network_unreachable")
 
     def write(items, skipped):
         nonlocal delivered
@@ -261,7 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proof.add_argument("--commercial", action="store_true", default=argparse.SUPPRESS,
                          help="Reject restricted evidence before writing output")
     p_proof.add_argument("files", nargs="+",
-                         help="Detailed comment CSV files (csv_items), a saved plan-status JSON, or - for stdin")
+                         help="JSON output of the comments command (any tier), detailed comment CSV files (csv_items), a saved plan-status JSON, or - for stdin")
     p_proof.add_argument("--evidence-csv", metavar="NEW_FILE", help="Save formula-safe evidence without overwriting")
 
     p_setup = sub.add_parser("setup", parents=[shared_opts], help="Show offline public sources, limits and official prerequisites")
@@ -269,6 +275,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("sources", parents=[shared_opts], help="List auxiliary recipients, activation and usage restrictions offline")
     p_doc = sub.add_parser("doctor", parents=[shared_opts], help="Check readiness across Free, Official, and Paid tiers")
     p_doc.add_argument("--live", action="store_true", help="Read-only checks for the selected tier. Official probes may consume quota")
+    p_doc.add_argument("--probe", choices=("default", "search"), default="default",
+                       help="Free live sample: one easy cell per platform (default) or keyword post search on all 16")
 
     p_prov = sub.add_parser("providers", parents=[shared_opts], help="List active research providers")
     p_prov.add_argument("--offline", action="store_true", help="Skip live capability refresh")
@@ -734,7 +742,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 free.candidates = candidates
 
         if args.command == "doctor":
-            rep = run_doctor(reg, live=bool(args.live), tier=args.tier)
+            rep = run_doctor(reg, live=bool(args.live), tier=args.tier, probe=args.probe)
             if as_md:
                 sys.stdout.write(render_doctor_markdown(rep))
             else:

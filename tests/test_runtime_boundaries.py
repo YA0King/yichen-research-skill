@@ -113,13 +113,22 @@ class RuntimeBoundaries(unittest.TestCase):
     def test_child_environment_timeout_and_sensitive_options(self):
         env = {"PATH": ".:/bin:relative::/usr/bin", "HTTP_PROXY": "http://user:fixture@proxy.invalid",
                "HTTPS_PROXY": "https://proxy.invalid", "YOUTUBE_API_KEY": "fixture", "NODE_OPTIONS": "unsafe"}
-        with patch.dict(os.environ, env), patch("subprocess.run") as run:
+        with patch.dict(os.environ, dict(env, YICHEN_RESEARCH_PROXY="off")), patch("subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, "{}", "Cookie: sid=fixture")
             _, _, err = http.default_cmd_runner(["yt-dlp", "--version"])
             child = run.call_args.kwargs["env"]
             self.assertEqual(child["PATH"], "/bin:/usr/bin")
             self.assertFalse(any("PROXY" in key or key in {"NODE_OPTIONS", "YOUTUBE_API_KEY"} for key in child))
             self.assertNotIn("fixture", err)
+        # By default the child uses the same explicit proxy as the HTTP transport, and nothing else.
+        with patch.dict(os.environ, dict(env, ALL_PROXY="socks5://proxy.invalid:1080")), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "{}", "")
+            http.default_cmd_runner(["yt-dlp", "--version"])
+            child = run.call_args.kwargs["env"]
+            self.assertEqual({k for k in child if "PROXY" in k.upper()}, {"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"})
+            self.assertEqual(child["HTTPS_PROXY"], "https://proxy.invalid")
+            self.assertFalse({"NODE_OPTIONS", "YOUTUBE_API_KEY", "ALL_PROXY"} & set(child))
+        with patch.dict(os.environ, env), patch("subprocess.run") as run:
             run.reset_mock()
             with self.assertRaises(ValueError):
                 http.default_cmd_runner(["yt-dlp", "--cookies-from-browser", "chrome"])

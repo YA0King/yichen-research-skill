@@ -45,10 +45,35 @@ class LiveContracts(unittest.TestCase):
         with patch.object(reg.get("social_sba").client, "_request") as request:
             report = run_doctor(reg, live=True, tier="free")
             request.assert_not_called()
+        # Without the opt-in index, Channels search is reported as untested rather than as a platform failure.
+        self.assertFalse(report["free_tier"]["ready"])
+        self.assertEqual((report["free_tier"]["passed"], report["free_tier"]["skipped"]), (15, 1))
+        channels, = [row for row in report["live_probes"] if row["platform"] == "wechat_channels"]
+        self.assertEqual((channels["reason"], channels["skipped"]), ("needs_authorization", True))
+        self.assertIn("--allow-source anysearch", channels["reason_hint"])
+        self.assertEqual(p.fetch.call_count + p.search.call_count, 15)
+        p.allow_sources = ("anysearch",)
+        p.fetch.reset_mock(), p.search.reset_mock()
+        with patch.object(reg.get("social_sba").client, "_request") as request:
+            report = run_doctor(reg, live=True, tier="free")
+            request.assert_not_called()
         self.assertTrue(report["free_tier"]["ready"])
         self.assertEqual({row["platform"] for row in report["live_probes"]}, set(ALL_SOCIAL_PLATFORMS))
         self.assertEqual(p.fetch.call_count + p.search.call_count, 16)
         self.assertTrue(all(row["action"] and row["items"] == 1 for row in report["live_probes"]))
+        self.assertTrue(all(row["untested_products"] for row in report["live_probes"]))
+
+    def test_search_probe_samples_keyword_search_on_every_platform(self):
+        reg = default_registry(api_key="")
+        p = reg.get("social_free")
+        p.allow_sources = ("anysearch",)
+        p.fetch = Mock(side_effect=AssertionError("search probe must not fetch"))
+        p.search = Mock(side_effect=lambda qs, **kw: example(qs[0].split(":")[0], "search", "search_hit"))
+        report = run_doctor(reg, live=True, tier="free", probe="search")
+        self.assertEqual(p.search.call_count, 16)
+        self.assertEqual({row["action"] for row in report["live_probes"]}, {"search"})
+        linkedin, = [c for c in p.search.call_args_list if c.args[0][0].startswith("linkedin:")]
+        self.assertEqual(linkedin.kwargs["search_type"], "posts")
 
     def test_configured_is_not_authorized(self):
         reg = default_registry(api_key="")

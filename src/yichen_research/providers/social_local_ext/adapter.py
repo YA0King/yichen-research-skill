@@ -24,7 +24,7 @@ from ...core.normalize import clean_text, compute_hygiene_stats, extract_metrics
 from ..social_free.catalog import detect_platform_from_url, normalize_platform, parse_target_with_platform
 from ..social_free.http_utils import (
     CmdRunner, HttpResponse, _NoRedirectHandler, configured_tool, default_cmd_runner,
-    resolve_binary, sensitive_argument, trusted_tool_path,
+    proxy_handler_for, resolve_binary, sensitive_argument, trusted_tool_path,
 )
 from ..social_free.enrichment import OPTIONAL_ERRORS
 from .archive import read_archive
@@ -34,7 +34,8 @@ LocalHttpFetcher = Callable[[str, float], HttpResponse]
 
 def _default_local_http_fetcher(url: str, timeout: float = 12.0) -> HttpResponse:
     req = urllib.request.Request(url, headers={"Accept": "application/json, application/rss+xml, text/xml, */*"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    # Environment proxy for public feeds, direct for localhost/private feeds.
+    opener = urllib.request.build_opener(proxy_handler_for(url), _NoRedirectHandler())
     with opener.open(req, timeout=timeout) as resp:
         raw = resp.read(4 * 1024 * 1024)
         hdrs = {k.lower(): v for k, v in resp.headers.items()}

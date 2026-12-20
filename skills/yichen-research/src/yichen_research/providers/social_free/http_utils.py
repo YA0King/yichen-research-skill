@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import html as html_lib
+import http.client
 import ipaddress
 import json
 import os
@@ -292,6 +293,26 @@ class PublicTransportError(RuntimeError):
     """No conclusive public response. Never use this failure to authorise a purchase."""
 
 
+def proxy_handler_for(url: str) -> urllib.request.ProxyHandler:
+    """Environment proxy for public hosts; direct for loopback/private literals.
+
+    Local-extension feeds often live on localhost, which must never be sent to
+    a configured proxy (and NO_PROXY is not always set). Everything else
+    follows HTTP_PROXY/HTTPS_PROXY from the environment, so proxy-required
+    hosts work and direct hosts are unchanged.
+    """
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in {"localhost"} or host.endswith(".localhost"):
+        return urllib.request.ProxyHandler({})
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return urllib.request.ProxyHandler()
+    if addr.is_loopback or addr.is_private or addr.is_link_local:
+        return urllib.request.ProxyHandler({})
+    return urllib.request.ProxyHandler()
+
+
 def default_http_transport(
     method: str,
     url: str,
@@ -309,7 +330,6 @@ def default_http_transport(
         "Accept-Encoding": "gzip, deflate",
     }
     cur_headers.update(headers)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
     from .source_policy import check_hop
     previous = None
@@ -317,21 +337,35 @@ def default_http_transport(
         check_hop(cur_url, previous)
         previous = cur_url
         safe_url = validate_public_url(cur_url, enforce_allowlist=True, check_dns=True)
-        req = urllib.request.Request(safe_url, data=cur_body, headers=cur_headers, method=cur_method)
-        try:
-            with opener.open(req, timeout=timeout) as resp:
-                status = int(resp.status)
-                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                raw = _decompress_body(_read_bounded(resp), resp_headers)
-        except urllib.error.HTTPError as exc:
-            status = int(exc.code)
-            resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        # Local patch (2026-12-20, user-approved): environment proxy instead of
+        # disabling it; this host can only reach the internet through the proxy.
+        opener = urllib.request.build_opener(proxy_handler_for(safe_url), _NoRedirectHandler())
+        # One retry for idempotent reads: transient IncompleteRead / reset
+        # errors were observed in the wild (X hot list) and previously failed
+        # the whole fetch even though an immediate retry succeeded.
+        attempts = 2 if cur_method in {"GET", "HEAD"} else 1
+        for attempt in range(attempts):
+            req = urllib.request.Request(safe_url, data=cur_body, headers=cur_headers, method=cur_method)
             try:
-                raw = _decompress_body(_read_bounded(exc), resp_headers) if exc.fp else b""
-            except Exception:
-                raw = b""
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
-            raise PublicTransportError(f"Network error contacting {safe_url_for_log(safe_url)} ({type(exc).__name__})") from None
+                with opener.open(req, timeout=timeout) as resp:
+                    status = int(resp.status)
+                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                    raw = _decompress_body(_read_bounded(resp), resp_headers)
+                break
+            except urllib.error.HTTPError as exc:
+                status = int(exc.code)
+                resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+                try:
+                    raw = _decompress_body(_read_bounded(exc), resp_headers) if exc.fp else b""
+                except Exception:
+                    raw = b""
+                break
+            except (urllib.error.URLError, socket.timeout, TimeoutError, OSError,
+                    http.client.HTTPException, zlib.error) as exc:
+                if attempt + 1 >= attempts:
+                    raise PublicTransportError(
+                        f"Network error contacting {safe_url_for_log(safe_url)} ({type(exc).__name__})"
+                    ) from None
 
         if follow_redirects and status in {301, 302, 303, 307, 308} and resp_headers.get("location"):
             next_url = urllib.parse.urljoin(safe_url, resp_headers["location"])
@@ -439,7 +473,11 @@ def default_cmd_runner(argv: List[str], timeout: float = 25.0) -> Tuple[int, str
             continue
         if sensitive_argument(arg):
             raise ValueError("Refusing private command arguments.")
-    allowed = ("HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "TEMP", "TMP")
+    # Proxy variables pass through so local tools (yt-dlp) work on
+    # proxy-required hosts; they stay in the child environment, never argv.
+    allowed = ("HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "TEMP", "TMP",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+               "http_proxy", "https_proxy", "all_proxy", "no_proxy")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     env["PATH"] = os.pathsep.join(_tool_dirs()) or os.defpath
     try:

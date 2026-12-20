@@ -7,6 +7,7 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,6 +35,50 @@ from .client import (SocialBatchClient, SocialBatchError, TransportFn, article_p
 from . import search_contract
 from .free_preview import preview_single_url
 from .receipts import ReceiptStore, Unrecorded
+
+
+def _image_url(row: Any, *, mixed: bool) -> Optional[str]:
+    """Keep original signed URLs intact. Mixed media needs positive image evidence."""
+    kind = ""
+    if isinstance(row, dict):
+        kind = str(row.get("mime_type") or row.get("mimeType") or row.get("type")
+                   or row.get("media_type") or "").lower().split("/", 1)[0]
+        row = next((row.get(k) for k in ("url", "urlDefault", "url_default", "src", "href")
+                    if isinstance(row.get(k), str) and row[k].strip()), None)
+    if not isinstance(row, str) or kind in {"video", "audio", "movie", "animated_gif"}:
+        return None
+    url = row.strip()
+    if not url or re.search(r'[\s\x00-\x1f\x7f<>"\\]', url):
+        return None
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+                or parts.port == 0):
+            return None
+    except ValueError:
+        return None
+    path = parts.path.lower()
+    if path.endswith((".mp4", ".mov", ".m4v", ".webm", ".m3u8", ".mp3", ".m4a", ".ogg", ".wav")):
+        return None
+    if mixed and kind not in {"image", "photo", "picture"} and not path.endswith(
+            (".png", ".jpeg", ".jpg", ".gif", ".avif", ".webp", ".heic", ".bmp")):
+        return None
+    return url
+
+
+def _post_media_urls(obj: Dict[str, Any]) -> List[str]:
+    """Preserve all distinct pictures in provider order, including textless galleries."""
+    urls: Dict[str, None] = {}
+    for key in ("images", "image_urls", "imageList", "image_list", "media"):
+        rows = obj.get(key)
+        if isinstance(rows, str):
+            rows = [rows]
+        if isinstance(rows, list):
+            for row in rows:
+                url = _image_url(row, mixed=key == "media")
+                if url:
+                    urls[url] = None
+    return list(urls)
 
 
 def _audio_budget(action, options):
@@ -893,7 +938,8 @@ class SocialBatchProvider(ResearchProvider):
                     item.extra.update(limits)
                 records = [item for item in records if (
                     item.title or item.text or item.transcript or item.author_name or item.author_handle
-                    or item.item_id or item.extra.get("article_products") or any(v is not None for v in item.metrics.values())
+                    or item.item_id or item.extra.get("image_urls")
+                    or item.extra.get("article_products") or any(v is not None for v in item.metrics.values())
                 )]
             except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
                 records = []
@@ -1071,8 +1117,6 @@ class SocialBatchProvider(ResearchProvider):
                     "comment_count_returned": (len(row["comments"]) if isinstance(row.get("comments"), list)
                                                else None),
                 }
-                if article.get("images"):
-                    item.extra["image_urls"] = article["images"]
                 if row.get("metrics"):
                     item.metrics = {k:v for k,v in row["metrics"].items() if type(v) is int}
                     item.missing_fields = []
@@ -1161,6 +1205,13 @@ class SocialBatchProvider(ResearchProvider):
         else:
             transcript_text = clean_text(transcript_raw)
 
+        title = clean_text(obj.get("title"))
+        text = clean_text(obj.get("text") or obj.get("caption") or obj.get("description"))
+        extra: Dict[str, Any] = {}
+        media_urls = _post_media_urls(obj)
+        if media_urls:
+            extra["image_urls"] = media_urls
+
         return NormalizedItem(
             source_domain=cls.domain,
             provider_id=cls.provider_id,
@@ -1168,8 +1219,8 @@ class SocialBatchProvider(ResearchProvider):
             item_type="post",
             canonical_url=clean_text(obj.get("url") or obj.get("canonical_url") or fallback_url),
             item_id=str(obj.get("id")) if obj.get("id") is not None else None,
-            title=clean_text(obj.get("title")),
-            text=clean_text(obj.get("text") or obj.get("caption") or obj.get("description")),
+            title=title,
+            text=text,
             transcript=transcript_text,
             author_name=clean_text(author.get("name") or obj.get("author_name")),
             author_handle=clean_text(author.get("handle") or obj.get("author_handle")),
@@ -1178,6 +1229,7 @@ class SocialBatchProvider(ResearchProvider):
             metrics=metrics,
             approx_metrics=approx,
             missing_fields=missing,
+            extra=extra,
         )
 
 

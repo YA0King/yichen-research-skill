@@ -266,7 +266,7 @@ Use `posts` with article links for available full text by default. Listing and r
 
 Default `--tier auto` tries matching public and official providers. The CLI requires both `SOCIALBATCH_API_KEY` and a positive, approved `--max-credits` before submitting paid work in `auto` or `sba`. A planned task runs only through `run-plan` with `--confirm` and a ceiling equal to its estimate. Run in a trusted directory. Inject secrets through a credential manager. Commands ignore the working directory's `.env`.
 
-The following checks read [SocialBatchAPI](https://socialbatchapi.com/pricing) status or send the targets for pricing without submitting work.
+The following checks read [SocialBatchAPI](https://socialbatchapi.com/s/research-readme-en) status or send the targets for pricing without submitting work.
 
 ```sh
 yichen-research matrix --live

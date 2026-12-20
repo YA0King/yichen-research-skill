@@ -272,7 +272,7 @@ yichen-research quote --action profile --target wechat_mp:gh_example --history-o
 
 默认 `--tier auto` 先查公开与官方来源。只有用户同意并给出正数 `--max-credits`，配置了 `SOCIALBATCH_API_KEY` 的 CLI 才能提交付费任务，`--tier sba` 同样适用。按需求规划的任务只能用 `run-plan` 执行，须带 `--confirm`，上限要等于本次报价。请在可信目录运行，密钥只通过凭据管理器注入。所有命令都忽略当前目录的 `.env`。
 
-以下命令会向 [SocialBatchAPI](https://socialbatchapi.com/pricing) 查询状态或发送目标询价，不会提交作业。
+以下命令会向 [SocialBatchAPI](https://socialbatchapi.com/s/research-readme) 查询状态或发送目标询价，不会提交作业。
 
 ```sh
 yichen-research matrix --live

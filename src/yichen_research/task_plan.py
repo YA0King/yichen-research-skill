@@ -113,6 +113,18 @@ def _page_billing(client, result):
     wanted, field = result.get("effective_limit"), _PAGE_FIELDS.get(kind)
     if not field or not _positive(wanted):
         return result
+    whole = step.get("delivers_up_to")
+    if _positive(whole) and _positive(step.get("billing_unit_items")):
+        # The service delivers the whole paid page itself. Report it; never suggest a new limit.
+        if whole <= wanted:
+            return result
+        unit = step["billing_unit_items"]
+        credits = step.get("max_credits") if _positive(step.get("max_credits")) else result.get("reserved_credits")
+        price = f"（{credits} 积分）" if _positive(credits) else ""
+        note = (f"按页计费：每页最多 {unit} 条。要 {wanted} 条也按整页收费{price}，会交付整页的结果，"
+                f"最多 {whole} 条。")
+        return dict(result, page_billing=dict(requested_items=wanted, items_per_page=unit,
+                                              pages=-(-wanted // unit), delivers_up_to=whole, note=note))
     unit, cap = step.get("billing_unit_items"), None
     if not _positive(unit) or kind == "search":
         row = _price_row(client, result.get("platform"))

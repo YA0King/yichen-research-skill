@@ -7,8 +7,11 @@ from yichen_research.providers.social_free.discovery import PublicSourceError
 from yichen_research.providers.social_free.http_utils import HttpResponse
 
 class NativeYouTube(unittest.TestCase):
+    # yt-dlp may also sit beside the interpreter or in its site-packages (0.17.0 looks there too),
+    # so simulate a missing tool at the lookup itself, not only at PATH resolution.
+    @patch("yichen_research.providers.social_free.http_utils.ytdlp_command", return_value=[])
     @patch("yichen_research.providers.social_free.http_utils.resolve_binary", return_value="")
-    def test_missing_binary_search_results_not_suggestions(self, _):
+    def test_missing_binary_search_results_not_suggestions(self, *_):
         def video(key, actual=None):
             return {"videoRenderer":{"videoId":key, "title":{"runs":[{"text":"Some coffee"}]},
                                      "navigationEndpoint":{"watchEndpoint":{"videoId":actual or key}}}}

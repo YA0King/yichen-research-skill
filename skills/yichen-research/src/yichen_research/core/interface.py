@@ -163,20 +163,26 @@ class QuoteResult:
         for index, row in enumerate(self.items):
             if not isinstance(row, dict) or not row.get("valid", True):
                 continue
-            terms = {key: row[key] for key in ("effective_limit", "billing_unit_items", "reserved_pages")
+            terms = {key: row[key] for key in ("effective_limit", "billing_unit_items", "reserved_pages", "delivers_up_to")
                      if type(row.get(key)) is int}
             if self.action == "search" and row.get("billing_basis") in ("searched_units", "delivered_accounts", "nonempty_list"):
                 terms["billing_basis"] = row["billing_basis"]
             # One page is the smallest unit. A page never exceeds the platform maximum, so asking
             # for a full single page is always possible at the same price.
             unit, wanted = terms.get("billing_unit_items"), terms.get("effective_limit")
-            if (unit and wanted and 0 < wanted < unit and terms.get("reserved_pages", 1) == 1):
-                terms["same_price_up_to"] = unit
+            whole = terms.get("delivers_up_to")
+            if whole is not None and not (wanted and whole > wanted):
+                terms.pop("delivers_up_to")  # only worth showing when it adds results
+            elif (whole is None and unit and wanted and 0 < wanted < unit and terms.get("reserved_pages", 1) == 1):
+                terms["same_price_up_to"] = unit  # older service: the rest of the page is not delivered
             if terms:
                 units.append({"index": index, **terms})
         if units:
             out["billing_terms"] = units
-            if any("same_price_up_to" in row for row in units):
+            if any("delivers_up_to" in row for row in units):
+                out["page_billing_note"] = ("按页计费：不足一页也按整页预留和扣费，并交付整页的结果。"
+                                            "billing_terms 中的 delivers_up_to 是这一项最多交付的条数。")
+            elif any("same_price_up_to" in row for row in units):
                 out["page_billing_note"] = ("按页计费：不足一页也按整页预留和扣费。billing_terms 中带 "
                                             "same_price_up_to 的输入，把 --limit 提高到该条数不加价。")
         hint = self.raw.get("planning")

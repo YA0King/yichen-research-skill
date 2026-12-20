@@ -1,17 +1,19 @@
-# Yichen Research 0.16.0
+# Yichen Research 0.17.0
 
 ## What changed
 
-- Start with a local CSV or a live, keyless TikTok comment sample. When X keyword search is restricted, use an offline search plan or provide a public post link.
-- Account search, collections and trends now have consistent guidance across the Skill and CLI. Use `matrix --live --rates` for current availability and pricing. A listed route can still return an incomplete result.
-- Open-ended transcript quotes stop at `needs_transcript_budget`. Enter the per-video total explicitly and reuse the original free review for a fresh quote. Confirm the entire order separately. Existing prices are unchanged.
-- **TinyFish callers must opt in again.** A key alone cannot authorize wallet charges. Explicitly select the source and add `--accept-tinyfish-charges` only with approval. URL fetching remains separate. Unknown external costs are labeled.
-- Spell out long options in the `search` subcommand. Abbreviations are disabled to prevent accidental consent.
-- Release checks now compare the standalone bundle against anonymous live quotes and the nine product categories. See the [security notes and pending external review](SECURITY.md).
+- **Paid planning speaks the product names.** `plan --goal search_posts` (and `account_posts`, `post`) now plans the matching product instead of reporting it unsupported. Unknown goals fail locally before anything is shared. When the service declines a product, such as LinkedIn account search, you see its reason and the platforms that do support it.
+- **Page billing is visible.** A request shorter than a page still costs a whole page. Plans and quotes now say so. Where the service delivers the whole paid page, results report `delivers_up_to`; otherwise they show `same_price_up_to`, the size you can request at no extra cost.
+- **Proxy environments work.** The free tier honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. Host allowlists and per-hop checks still run first. Set `YICHEN_RESEARCH_PROXY=off` to connect directly. Network failures now name the host and the proxy state instead of looking like an index outage.
+- `analyze-comments` reads the CLI's own `comments` JSON from the free and paid tiers.
+- yt-dlp is found in the active Python or virtual environment, or through `YICHEN_RESEARCH_YTDLP`. A missing yt-dlp and a YouTube bot check are reported separately.
+- `doctor` lists the capabilities it probed and skipped, and why a cell is red. `--probe search` checks keyword search on all 16 platforms.
+- LinkedIn's default results are labeled as job postings. Account and post links used with the wrong command are rejected before any request. Over-limit trending requests retry at 20 and report `limit_capped`. Login-wall errors say what is missing and where to get it.
+- Comments sorted `popular` follow each platform's own order, not like counts. Includes the Bilibili comment ID and paid image gallery fixes merged after 0.16.0.
 
 ## 中文说明
 
-新增免密钥的真实评论示例和 X 搜索受限指引。搜账号、合集、热榜先按平台核实可用性。文字稿可以复用原缺口清单补填单条预算，重新询价并单独确认整单。TinyFish 可能单独扣费，使用前须明确同意，读取链接还要另行授权。`search` 子命令须使用完整的长参数名。官网价格保持不变。
+付费规划直接认九类能力名，`--goal search_posts` 不再被当成不支持；写错的目标在本地报错、不发请求；服务端拒绝时给出原因和可用平台。不足一页也按整页收费，询价会写明；服务端交付整页时显示 `delivers_up_to`。免费层遵守代理环境变量，`YICHEN_RESEARCH_PROXY=off` 可强制直连。`analyze-comments` 能直接分析自家 `comments` 输出。yt-dlp 识别虚拟环境。doctor 写明抽测范围。LinkedIn 默认结果标为职位，链接类型用错会提前提示，热榜超量自动按 20 条重取，登录墙报错写明缺什么。AnySearch 等外部来源仍须手动开启。官网价格保持不变。
 
 ## Installation
 
@@ -19,4 +21,4 @@
 npx skills add mcncarl/yichen-research-skill
 ```
 
-After installation, ask your agent to run the bundled `scripts/run.py --version` and verify 0.16.0. See the [English](README.md) and [Chinese](README.zh-CN.md) guides.
+After installation, ask your agent to run the bundled `scripts/run.py --version` and verify 0.17.0. See the [English](README.md) and [Chinese](README.zh-CN.md) guides.

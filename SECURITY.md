@@ -4,13 +4,13 @@ Check the version with `python3 -IB skills/yichen-research/scripts/run.py --vers
 
 ## Public audit snapshot on December 17, 2026
 
-| Report | Displayed result | What to check in 0.16.0 |
+| Report | Displayed result | What to check in 0.17.0 |
 | --- | --- | --- |
 | [Gen Agent Trust Hub](https://www.skills.sh/mcncarl/yichen-research-skill/yichen-research/security/agent-trust-hub) | Fail, critical | The report references AIHOT, a browser bridge and locally executed OCR and audio code absent from this bundle. Optional external tools, network access and credentials still deserve review. |
 | [Snyk](https://www.skills.sh/mcncarl/yichen-research-skill/yichen-research/security/snyk) | Warn, medium | Public posts, links, captions and comments can contain instructions intended to manipulate an agent. This risk remains. |
 | [Socket](https://www.skills.sh/mcncarl/yichen-research-skill/yichen-research/security/socket) | Pass | Check the version and date of the report. |
 
-These results predate 0.16.0. Follow the [request for a fresh audit](https://github.com/vercel-labs/skills/issues/3169). Local tests do not confer third-party approval.
+These results predate 0.17.0. Follow the [request for a fresh audit](https://github.com/vercel-labs/skills/issues/3169). Local tests do not confer third-party approval.
 
 ## Data and spending controls
 

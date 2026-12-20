@@ -261,3 +261,32 @@ class RawQuotePageBilling(unittest.TestCase):
                 out = self.quote(**row)
                 self.assertNotIn("same_price_up_to", out["billing_terms"][0])
                 self.assertNotIn("page_billing_note", out)
+
+
+class WholePageDelivery(unittest.TestCase):
+    """Services that deliver the whole paid page report delivers_up_to; older ones do not."""
+
+    def test_plan_reports_whole_page_without_price_lookup(self):
+        plan = {"status": "ready", "platform": "xiaohongshu", "effective_limit": 5, "reserved_credits": 465,
+                "steps": [{"kind": "search", "max_credits": 465, "billing_unit_items": 20, "delivers_up_to": 20}]}
+        data, calls = PlannerVocabulary.run_cli(self, ["plan", "--goal", "search_posts", "--platform", "xiaohongshu",
+                                                       "--query", "coffee", "--limit", "5"], plan=plan)
+        self.assertEqual(data["page_billing"]["delivers_up_to"], 20)
+        self.assertNotIn("same_price_up_to", data["page_billing"])
+        self.assertIn("会交付整页", data["page_billing"]["note"])
+        self.assertNotIn("--limit", data["page_billing"]["note"])
+        self.assertNotIn("/v1/pricing", [c[1] for c in calls])
+        plan["effective_limit"] = 20
+        data, _ = PlannerVocabulary.run_cli(self, ["plan", "--goal", "search_posts", "--platform", "xiaohongshu",
+                                                   "--query", "coffee"], plan=plan)
+        self.assertNotIn("page_billing", data)
+
+    def test_raw_quote_prefers_delivers_up_to(self):
+        quote = RawQuotePageBilling.quote
+        out = quote(self, effective_limit=5, billing_unit_items=20, reserved_pages=1, delivers_up_to=20)
+        self.assertEqual(out["billing_terms"][0]["delivers_up_to"], 20)
+        self.assertNotIn("same_price_up_to", out["billing_terms"][0])
+        self.assertIn("delivers_up_to", out["page_billing_note"])
+        out = quote(self, effective_limit=20, billing_unit_items=20, reserved_pages=1, delivers_up_to=20)
+        self.assertNotIn("delivers_up_to", out["billing_terms"][0])
+        self.assertNotIn("page_billing_note", out)

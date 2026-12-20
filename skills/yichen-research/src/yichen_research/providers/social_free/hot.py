@@ -90,8 +90,12 @@ def fetch_hot(
     transport: HttpTransport = default_http_transport,
     attempts: Optional[List[dict]] = None,
     free_source: str = "",
+    retry_smaller: bool = False,
 ) -> ResearchEnvelope:
-    """Fetch zero-login trending/hot list for a supported platform."""
+    """Fetch zero-login trending/hot list for a supported platform.
+
+    ``retry_smaller`` is for a user's own hot request: one retry at the usual page size after a large page fails.
+    Internal title matching never doubles its requests."""
     plat = normalize_platform(platform)
     dispatch = {
         "douyin": _hot_douyin,
@@ -143,27 +147,46 @@ def fetch_hot(
             routes.append("chart_newsnow")
         if board == "all":
             routes.extend(source for source, platforms in CHART_SOURCES.items() if plat in platforms)
-    try:
+    requested = limit
+    retry_small = False
+    seen_codes: List[str] = []
+
+    def run_routes(size: int):
         for route in routes:
             try:
                 if not selected and route == "hot":
-                    items, raw_payload, meta = fn(limit=limit, board=board, region=region, transport=transport)
+                    got = fn(limit=size, board=board, region=region, transport=transport)
                 elif not selected and route == "chart_light":
-                    items, raw_payload, meta = _douyin_light(limit, transport)
+                    got = _douyin_light(size, transport)
                 elif not selected and route == "chart_newsnow":
-                    items, raw_payload, meta = _newsnow(plat, board, limit, transport)
+                    got = _newsnow(plat, board, size, transport)
                 else:
-                    items, raw_payload, meta = chart(route, plat, board, limit, transport)
-                items = [i for i in items if i.title or i.text]
-                if not items:
+                    got = chart(route, plat, board, size, transport)
+                rows = [i for i in got[0] if i.title or i.text]
+                if not rows:
                     raise RuntimeError("The public chart returned no entries.")
-                record(attempts, route, "ok", len(items[:limit]))
-                break
+                record(attempts, route, "ok", len(rows[:size]))
+                return rows, got[1], got[2]
             except OPTIONAL_ERRORS as exc:
                 failure = classify(exc)
+                seen_codes.append(failure.code)
                 record(attempts, route, failure.code, wait=failure.delay or 0)
                 if route == routes[-1]:
                     raise
+        raise RuntimeError("No chart route.")
+
+    try:
+        try:
+            items, raw_payload, meta = run_routes(limit)
+        except OPTIONAL_ERRORS as exc:
+            # A large page can fail where the usual page works. Retry once at the common size,
+            # never after a rate limit, and report the cap instead of failing the whole chart.
+            if not retry_smaller or limit <= _DEFAULT_HOT_LIMIT or {classify(exc).code, *seen_codes} & {
+                    "public_read_limited", "public_search_limited", "cooldown", "public_login_required"}:
+                raise
+            retry_small = True
+            limit = _SAFE_HOT_LIMIT
+            items, raw_payload, meta = run_routes(limit)
     except Exception as exc:
         from .http_utils import redact_secrets
 
@@ -175,24 +198,38 @@ def fetch_hot(
             coverage={"platform": plat},
             billing={"charged_credits": 0, "charged_usd": 0.0},
             errors=[{"platform": plat, "code": exc.code if selected and isinstance(exc, PublicSourceError) else "hot_fetch_failed",
-                     "message": redact_secrets(exc)}],
+                     "message": redact_secrets(exc) + (f" Last route ended with {classify(exc).code}."
+                                                       if isinstance(exc, OPTIONAL_ERRORS) else "")}],
         )
 
+    warnings = list(meta.get("warnings", []))
+    returned = len(items[:limit])
+    if retry_small:
+        warnings.append("limit_capped")  # the requested size failed upstream; this is the usual page
+    elif returned < requested and retry_smaller:
+        warnings.append("limit_capped")  # the chart has fewer entries than requested
+    coverage = {
+        "platform": plat,
+        "returned": returned,
+        "warnings": warnings,
+        "_source_backend": meta.get("backend"),
+    }
+    if returned < requested:
+        coverage["requested"] = requested
     return ResearchEnvelope(
         provider_id="social_free",
         domain="social",
         action="hot",
         status="partial" if meta.get("partial") else "completed",
         items=items[:limit],
-        coverage={
-            "platform": plat,
-            "returned": len(items[:limit]),
-            "warnings": meta.get("warnings", []),
-            "_source_backend": meta.get("backend"),
-        },
+        coverage=coverage,
         billing={"charged_credits": 0, "charged_usd": 0.0},
         hygiene=compute_hygiene_stats(raw_payload, items[:limit]),
     )
+
+
+_SAFE_HOT_LIMIT = 20
+_DEFAULT_HOT_LIMIT = 30  # the CLI default. Only larger pages get one smaller retry.
 
 
 def _chart_link(url: str, platform: str) -> bool:

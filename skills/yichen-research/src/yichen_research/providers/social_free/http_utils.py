@@ -220,19 +220,132 @@ def validate_public_url(
             raise ValueError(f"Blocked unapproved outbound host: {host!r}")
 
     if check_dns and not is_literal_ip:
-        eff_port = port or (443 if parsed.scheme == "https" else 80)
-        try:
-            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
-        except OSError as exc:
-            raise PublicTransportError(f"DNS lookup failed for {host}") from exc
-        if not infos:
-            raise PublicTransportError(f"DNS returned no addresses for {host}")
-        for info in infos:
-            addr_str = info[4][0].split("%", 1)[0]
-            resolved_ip = ipaddress.ip_address(addr_str)
-            if _is_forbidden_resolved_ip(resolved_ip, allow_tun_fake_ip=True):
-                raise ValueError(f"Blocked non-public DNS resolution for {host!r}")
+        _check_resolved_host(host, port or (443 if parsed.scheme == "https" else 80), required=True)
     return raw
+
+
+PROXY_SWITCH = "YICHEN_RESEARCH_PROXY"
+_PROXY_KEYS = ("https_proxy", "http_proxy", "no_proxy")
+
+
+def _proxy_env() -> Dict[str, str]:
+    """Explicit proxy variables only. Never read OS-wide proxy settings or a project file."""
+    found: Dict[str, str] = {}
+    for key in _PROXY_KEYS:
+        value = os.environ.get(key) or os.environ.get(key.upper()) or ""
+        if value.strip():
+            found[key] = value.strip()
+    return found
+
+
+def _proxy_address(value: str) -> Optional[str]:
+    """An http(s) proxy as scheme://host:port, or None when unusable. Credentials are never echoed."""
+    try:
+        p = urllib.parse.urlsplit(value if "://" in value else "http://" + value)
+        p.port  # noqa: B018 - raises on a malformed port
+    except ValueError:
+        return None
+    if p.scheme not in {"http", "https"} or not p.hostname or p.path not in {"", "/"} or p.query:
+        return None
+    return value if "://" in value else "http://" + value
+
+
+def proxy_status() -> Dict[str, Any]:
+    """What the free tier does with proxy variables. Values are shown without userinfo."""
+    env = _proxy_env()
+    mode = (os.environ.get(PROXY_SWITCH) or "env").strip().lower()
+    mode = "off" if mode in {"off", "0", "false", "no", "direct"} else "env"
+    proxies = {k[:-6]: v for k, v in env.items() if k != "no_proxy"}
+    usable = {scheme: url for scheme, url in ((s, _proxy_address(v)) for s, v in proxies.items()) if url}
+    shown = {scheme: safe_url_for_log(url).rstrip("/") for scheme, url in usable.items()}
+    status: Dict[str, Any] = {"mode": mode, "detected": sorted(k.upper() for k in env),
+                              "active": mode == "env" and bool(usable), "proxies": shown,
+                              "switch": PROXY_SWITCH}
+    unusable = sorted(k.upper() + "_PROXY" for k in proxies if k not in usable)
+    if unusable:
+        status["unsupported"] = unusable  # e.g. socks5://, which urllib cannot use
+    return status
+
+
+def _proxies_for(url: str) -> Dict[str, str]:
+    """Per-hop proxy map. Empty means direct. Loopback, private and NO_PROXY hosts stay direct."""
+    status = proxy_status()
+    if not status["active"]:
+        return {}
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return {}
+    except ValueError:
+        if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".localhost", ".internal")):
+            return {}
+    env = _proxy_env()
+    if env.get("no_proxy") and urllib.request.proxy_bypass_environment(host, {"no": env["no_proxy"]}):
+        return {}
+    return {scheme: _proxy_address(env[scheme + "_proxy"]) or "" for scheme in ("http", "https")
+            if env.get(scheme + "_proxy") and _proxy_address(env[scheme + "_proxy"])}
+
+
+def proxy_opener(url: str, *handlers: Any) -> Tuple[Any, bool]:
+    """Build a urllib opener that honours explicit proxy variables for this URL only."""
+    proxies = _proxies_for(url)
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), *handlers), bool(proxies)
+
+
+def proxy_hint() -> str:
+    """One sentence for network failures. Empty when proxies are neither set nor relevant."""
+    status = proxy_status()
+    if status.get("unsupported"):
+        return (f"检测到 {'、'.join(status['unsupported'])}，但免费层只支持 http:// 或 https:// 代理，"
+                "请改用 HTTP 代理端口。")
+    if status["detected"] and status["mode"] == "off" and any(k != "NO_PROXY" for k in status["detected"]):
+        return f"检测到代理环境变量，但 {PROXY_SWITCH}=off 让免费层直连。代理型网络请去掉该设置。"
+    if status["active"]:
+        return "免费层正经由代理 " + "、".join(sorted(set(status["proxies"].values()))) + " 出网，请确认代理可用。"
+    return ""
+
+
+_NETWORK_FAILURES: Dict[str, int] = {}
+
+
+def _note_network_failure(url: str) -> None:
+    host = (urllib.parse.urlsplit(url).hostname or "?").lower()
+    _NETWORK_FAILURES[host] = _NETWORK_FAILURES.get(host, 0) + 1
+
+
+def network_report(*, reset: bool = False) -> Optional[Dict[str, Any]]:
+    """Connection failures in this process (not HTTP errors). Free-tier error codes alone cannot show them."""
+    if not _NETWORK_FAILURES:
+        return None
+    hosts = sorted(_NETWORK_FAILURES, key=lambda h: -_NETWORK_FAILURES[h])
+    status = proxy_status()
+    report: Dict[str, Any] = {"failed_connections": sum(_NETWORK_FAILURES.values()), "hosts": hosts[:8],
+                              "proxy": {k: status[k] for k in ("mode", "active", "detected", "proxies") if status.get(k)}}
+    hint = proxy_hint()
+    if not hint:
+        hint = ("未检测到 HTTPS_PROXY/HTTP_PROXY。若这台机器只能经代理出网，请在运行命令的环境里设置 "
+                "HTTPS_PROXY=http://主机:端口 后重试；直连网络请检查 DNS 与防火墙。")
+    report["hint"] = hint
+    report["note"] = ("这些失败是连接层错误，结果里的 public_search_unavailable 等代码在此情况下不代表平台或索引本身不可用。")
+    if reset:
+        _NETWORK_FAILURES.clear()
+    return report
+
+
+def _check_resolved_host(host: str, port: int, *, required: bool) -> None:
+    """Reject private resolutions. Behind a proxy, a local DNS failure is left to the proxy."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        if required:
+            raise PublicTransportError(f"DNS lookup failed for {host}") from exc
+        return
+    if not infos and required:
+        raise PublicTransportError(f"DNS returned no addresses for {host}")
+    for info in infos:
+        resolved_ip = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+        if _is_forbidden_resolved_ip(resolved_ip, allow_tun_fake_ip=True):
+            raise ValueError(f"Blocked non-public DNS resolution for {host!r}")
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -309,14 +422,19 @@ def default_http_transport(
         "Accept-Encoding": "gzip, deflate",
     }
     cur_headers.update(headers)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
     from .source_policy import check_hop
     previous = None
     for _hop in range(MAX_REDIRECT_HOPS + 1):
         check_hop(cur_url, previous)
         previous = cur_url
-        safe_url = validate_public_url(cur_url, enforce_allowlist=True, check_dns=True)
+        # Policy and the host allowlist always run first. Explicit proxy variables are honoured per hop.
+        opener, proxied = proxy_opener(cur_url, _NoRedirectHandler())
+        safe_url = validate_public_url(cur_url, enforce_allowlist=True, check_dns=not proxied)
+        if proxied:
+            parsed_hop = urllib.parse.urlsplit(safe_url)
+            _check_resolved_host(parsed_hop.hostname or "", parsed_hop.port or
+                                 (443 if parsed_hop.scheme == "https" else 80), required=False)
         req = urllib.request.Request(safe_url, data=cur_body, headers=cur_headers, method=cur_method)
         try:
             with opener.open(req, timeout=timeout) as resp:
@@ -331,7 +449,10 @@ def default_http_transport(
             except Exception:
                 raw = b""
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
-            raise PublicTransportError(f"Network error contacting {safe_url_for_log(safe_url)} ({type(exc).__name__})") from None
+            _note_network_failure(safe_url)
+            hint = proxy_hint()
+            raise PublicTransportError(f"Network error contacting {safe_url_for_log(safe_url)} ({type(exc).__name__})"
+                                       + (f". {hint}" if hint else "")) from None
 
         if follow_redirects and status in {301, 302, 303, 307, 308} and resp_headers.get("location"):
             next_url = urllib.parse.urljoin(safe_url, resp_headers["location"])
@@ -427,7 +548,9 @@ def default_cmd_runner(argv: List[str], timeout: float = 25.0) -> Tuple[int, str
     """Run array argv with a minimal environment. Never echo commands on failure."""
     if not argv or not argv[0] or sensitive_argument(argv[0]):
         raise ValueError("Missing local tool.")
-    binary = resolve_binary(argv[0])
+    # The interpreter already running this CLI may run its own yt_dlp module, nothing else.
+    own = bool(sys.executable) and argv[0] == sys.executable and argv[1:4] == ["-I", "-m", "yt_dlp"]
+    binary = argv[0] if own else resolve_binary(argv[0])
     if not binary:
         # Do not retry a rejected explicit path or an unsafe link via PATH.
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", argv[0])
@@ -442,6 +565,11 @@ def default_cmd_runner(argv: List[str], timeout: float = 25.0) -> Tuple[int, str
     allowed = ("HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "TEMP", "TMP")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     env["PATH"] = os.pathsep.join(_tool_dirs()) or os.defpath
+    if proxy_status()["active"]:
+        # Same explicit proxy as the HTTP transport. Malformed or SOCKS values are not passed on.
+        for key, value in _proxy_env().items():
+            if key == "no_proxy" or _proxy_address(value):
+                env[key.upper()] = env[key] = value if key == "no_proxy" else _proxy_address(value) or ""
     try:
         proc = subprocess.run(
             [binary, *argv[1:]], env=env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -451,11 +579,100 @@ def default_cmd_runner(argv: List[str], timeout: float = 25.0) -> Tuple[int, str
         raise subprocess.TimeoutExpired("local tool", timeout) from None
     except (OSError, UnicodeError):
         raise OSError("Local tool failed.") from None
+    if proc.stderr and _ytdlp_reason(proc.stderr) in {"bot_check", "rate_limited"}:
+        # A fixed phrase: the raw text names cookie options and would be redacted as a whole.
+        return proc.returncode, proc.stdout, {"bot_check": "Sign in to confirm you're not a bot",
+                                              "rate_limited": "HTTP Error 429"}[_ytdlp_reason(proc.stderr)]
     return proc.returncode, proc.stdout, redact_secrets(proc.stderr) if proc.stderr else ""
 
 
 def has_binary(name: str) -> bool:
+    if name == "yt-dlp":
+        return bool(ytdlp_command())
     return bool(resolve_binary(name))
+
+
+YTDLP_SWITCH = "YICHEN_RESEARCH_YTDLP"
+
+
+def _interpreter_has_ytdlp() -> bool:
+    """yt-dlp installed into the interpreter that runs this CLI (for example its virtualenv)."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec("yt_dlp") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def ytdlp_command() -> List[str]:
+    """argv prefix for yt-dlp. Checked in order: explicit path, PATH tools, the running interpreter's
+    bin directory and active virtualenv, then ``python -m yt_dlp`` in the running interpreter."""
+    configured = os.environ.get(YTDLP_SWITCH, "").strip()
+    if configured:
+        # An explicit setting never falls back silently to another copy.
+        path = resolve_binary(configured) if Path(configured).expanduser().is_absolute() else ""
+        return [path] if path else []
+    found = resolve_binary("yt-dlp")
+    if found:
+        return [found]
+    exe = Path(sys.executable) if sys.executable else None
+    dirs = [exe.parent] if exe and exe.is_absolute() else []
+    venv = os.environ.get("VIRTUAL_ENV", "")
+    if venv and Path(venv).is_absolute():
+        dirs.append(Path(venv) / ("Scripts" if os.name == "nt" else "bin"))
+    for folder in dirs:
+        for name in ("yt-dlp", "yt-dlp.exe"):
+            candidate = folder / name
+            if trusted_tool_path(candidate) and os.access(candidate, os.X_OK):
+                return [str(candidate)]
+    if exe and exe.is_absolute() and _interpreter_has_ytdlp():
+        return [str(exe), "-I", "-m", "yt_dlp"]
+    return []
+
+
+def ytdlp_location() -> str:
+    """Where the yt-dlp that would run comes from. A category only, never a local path."""
+    cmd = ytdlp_command()
+    if not cmd:
+        return ""
+    if cmd[1:] == ["-I", "-m", "yt_dlp"]:
+        return "当前 Python 的 yt_dlp 模块"
+    if os.environ.get(YTDLP_SWITCH, "").strip():
+        return YTDLP_SWITCH + " 指定路径"
+    exe = Path(sys.executable).parent if sys.executable else None
+    venv = os.environ.get("VIRTUAL_ENV", "")
+    if exe and Path(cmd[0]).parent == exe:
+        return "当前 Python 所在目录"
+    if venv and Path(cmd[0]).parent.parent == Path(venv):
+        return "当前虚拟环境"
+    return "系统 PATH"
+
+
+_YTDLP_LAST: Dict[str, str] = {}
+
+
+def ytdlp_failure() -> Tuple[str, str]:
+    """(code, message) for the latest failed yt-dlp read in this process."""
+    reason = _YTDLP_LAST.get("reason", "")
+    if reason == "missing":
+        return ("yt_dlp_missing", "yt-dlp was not found. Install it for this Python (python -m pip install yt-dlp) "
+                                  f"or set {YTDLP_SWITCH} to its absolute path, then run doctor.")
+    if reason == "bot_check":
+        return ("public_login_required", "The platform asked yt-dlp to sign in to confirm it is not a bot. "
+                                         "This depends on the network's IP reputation. The free tier never uses "
+                                         "cookies. Retry later, from another network, or use an official key.")
+    if reason == "rate_limited":
+        return ("public_read_limited", "The platform rate limited yt-dlp. Wait before retrying.")
+    return ("public_access_required", "yt-dlp could not read this public item.")
+
+
+def _ytdlp_reason(stderr: str) -> str:
+    text = (stderr or "").casefold()
+    if "confirm you" in text and "not a bot" in text or "sign in to confirm" in text:
+        return "bot_check"
+    if "http error 429" in text or "too many requests" in text:
+        return "rate_limited"
+    return "failed"
 
 
 def run_ytdlp_json(
@@ -470,21 +687,26 @@ def run_ytdlp_json(
     if sensitive_argument(clean_target):
         raise ValueError("Refusing private media arguments.")
     if clean_target.lower().startswith(("http://", "https://")):
+        proxied = bool(_proxies_for(clean_target))
         validate_public_url(
             clean_target,
             enforce_allowlist=True,
-            check_dns=(cmd_runner is default_cmd_runner),
+            check_dns=(cmd_runner is default_cmd_runner and not proxied),
         )
+        if proxied and cmd_runner is default_cmd_runner:
+            hop = urllib.parse.urlsplit(clean_target)
+            _check_resolved_host(hop.hostname or "", 443 if hop.scheme == "https" else 80, required=False)
     elif not re.fullmatch(r"ytsearch[1-9][0-9]?:.+|[A-Za-z0-9_][A-Za-z0-9_-]{10}", clean_target):
         raise ValueError("Invalid yt-dlp target.")
     if cmd_runner is default_cmd_runner:
-        yt_bin = resolve_binary("yt-dlp")
-        if not yt_bin:
+        prefix = ytdlp_command()
+        if not prefix:
+            _YTDLP_LAST["reason"] = "missing"
             return None
     else:
-        yt_bin = "yt-dlp"
+        prefix = ["yt-dlp"]
     argv = [
-        yt_bin,
+        *prefix,
         "--ignore-config",
         "--no-cookies",
         "--skip-download",
@@ -506,13 +728,17 @@ def run_ytdlp_json(
             raise ValueError("Unsupported media option.")
         argv.extend(extra_args)
     argv.extend(["--", clean_target])
-    rc, stdout, _stderr = cmd_runner(argv, timeout)
+    rc, stdout, stderr = cmd_runner(argv, timeout)
     if rc != 0 or not stdout.strip():
+        _YTDLP_LAST["reason"] = _ytdlp_reason(stderr)
         return None
     try:
-        return json.loads(stdout)
+        data = json.loads(stdout)
     except ValueError:
+        _YTDLP_LAST["reason"] = "failed"
         return None
+    _YTDLP_LAST.pop("reason", None)
+    return data
 
 
 # ---------- Lightweight HTML / SSR / JSON-LD extraction helpers ----------

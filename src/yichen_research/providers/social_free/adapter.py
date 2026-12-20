@@ -19,7 +19,9 @@ from ...core.provenance import restrictions
 from .catalog import (
     ALL_SOCIAL_PLATFORMS,
     PLATFORM_TIER_COVERAGE,
+    WRONG_LINK_HINTS,
     detect_platform_from_url,
+    link_kind,
     normalize_platform,
     parse_target_with_platform,
 )
@@ -90,6 +92,7 @@ from .platforms_global import (
 )
 
 
+_NO_AUTHOR_FROM_POST = frozenset({"bilibili"})
 _FX_STOP = frozenset({"public_read_limited", "public_search_limited", "public_access_required",
                       "public_login_required", "public_identity_mismatch", "cooldown"})
 
@@ -603,6 +606,7 @@ class SocialFreeProvider(ResearchProvider):
                 board=str(options.get("board", "all")),
                 region=str(options.get("region", "US")),
                 transport=self.transport, attempts=steps, free_source=options.get("free_source") or self.free_source,
+                retry_smaller=True,
             )
             source_policy.current().finish(
                 result.items, {"backend": result.coverage.pop("_source_backend", "")},
@@ -634,6 +638,14 @@ class SocialFreeProvider(ResearchProvider):
             meta = {}
             if not plat:
                 errors.append({"target": target, "code": "invalid_target", "message": "Unsupported or mismatched platform target."})
+                continue
+            kind = link_kind(plat, val)
+            # Some readers resolve a post's author (Kuaishou). Only reject post links where that is unsupported.
+            if (act in {"post", "comments"} and kind == "profile") or (
+                    act == "profile" and kind == "post" and plat in _NO_AUTHOR_FROM_POST):
+                # Catch a mixed-up link before any request, and name the command that fits it.
+                errors.append({"platform": plat, "target": target, "code": "wrong_link_type",
+                               "message": WRONG_LINK_HINTS[kind]})
                 continue
             if (options.get("expand_thread") and plat != "x") or (options.get("include_replies") and (act != "comments" or plat not in {"tiktok", "bilibili", "youtube"})) or (
                 options.get("feed_kind", "all") != "all" and plat != "youtube"
@@ -1092,7 +1104,8 @@ class SocialFreeProvider(ResearchProvider):
 
         if source:
             return supplemental(source)
-        if platform == "linkedin" and mode == "content":
+        jobs_by_default = platform == "linkedin" and mode == "content"
+        if jobs_by_default:
             mode = "jobs"
         if options.get("within") or self.within:
             if search_type != "content" or options.get("location") or self.candidates is not None:
@@ -1140,6 +1153,11 @@ class SocialFreeProvider(ResearchProvider):
                 else:
                     result = attempt("linkedin_public", "jobs", linkedin_search_jobs, query,
                                      location=str(options.get("location") or ""), limit=limit, transport=self.transport)
+                    for item in result[0]:
+                        item.extra["result_kind"] = "job_posting"
+                    # A default keyword search returns job ads. Say so before anyone reads them as posts.
+                    result[2].setdefault("warnings", []).append(
+                        "linkedin_jobs_default" if jobs_by_default else "linkedin_jobs")
             elif platform == "tiktok" and mode in {"user", "topic", "tag", "hashtag"}:
                 exact_tag = mode == "topic" and re.fullmatch(r"#?[\w]{1,70}", query)
                 try:

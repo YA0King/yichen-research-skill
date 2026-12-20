@@ -112,6 +112,7 @@ class AccessGuideTests(unittest.TestCase):
             item=NormalizedItem("social","social_free",p,kind,"https://example.org/",title="sample",extra={"content_scope":scope})
             return ResearchEnvelope("social_free","social",action,"completed",items=[item])
         free=reg.get("social_free")
+        free.allow_sources=("anysearch",)  # index-only samples run only with the opt-in index
         free.search=Mock(side_effect=lambda q,**kw:sample(q[0].split(":")[0],"search","search_hit","snippet"))
         free.fetch=Mock(side_effect=lambda act,t,**kw:sample(t[0].split(":")[0],act,
             {"hot":"hot_topic","profile":"profile"}.get(act,"post"),"body"))
@@ -128,7 +129,7 @@ class AccessGuideTests(unittest.TestCase):
             self.assertEqual(samples[p]["action"],"profile")
         by_platform={entry.args[0][0].split(":")[0]:entry.kwargs["read_limit"] for entry in free.search.call_args_list}
         self.assertEqual(by_platform["wechat_channels"],1)
-        self.assertEqual(by_platform["wechat"],1)
+        self.assertEqual(samples["wechat"]["action"],"hot")  # a public sample that needs no index opt-in
         self.assertEqual(by_platform["linkedin"],0)
         self.assertEqual(report["free_tier"]["sampled_actions"],16)
         self.assertEqual(report["free_tier"]["declared_actions"],sum(len(v["free"]) for v in PLATFORM_FUNCTION_MATRIX.values()))

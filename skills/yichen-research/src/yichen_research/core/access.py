@@ -28,7 +28,7 @@ _PUBLIC = {
         "公众号公开文章、相册、文章索引、qnmlgb 精选。",
         "详情使用 mp.weixin.qq.com/s/ 或带齐标识的 /s? 链接。相册需保留 __biz 和 album_id。公开索引受限时可匹配精选标题，或用 --within collection:相册链接 指定范围。"
         "失效、受限文章或验证码页不能算作正文。本地导出可用 --tier local 和 YICHEN_WECHAT_ARCHIVE。",
-        "search --query 'wechat:人工智能' --limit 3 --read-limit 2"),
+        "search --query 'wechat:人工智能' --allow-source anysearch --limit 3 --read-limit 2"),
     "zhihu": (
         "站内热榜、搜索建议、用户、想法、专栏、知乎日报及网页索引。综合榜可回退 NewsNow。",
         "--board search 查热搜。主站文章有时返回 403。免费评论限知乎日报。"
@@ -55,7 +55,7 @@ _PUBLIC = {
         "用 weixin.qq.com/sph/ 后接分享码，或 channels.weixin.qq.com/finder-preview/pages/sph?id=分享码。"
         "share_metadata 表示分享描述、作者和可见计数。原视频、字幕和完整评论没有保证。"
         "链接过期时需重新取得可公开访问的分享链接。用 --within article:公众号文章网址 按昵称和描述匹配嵌卡。embedded_card 仅列在 leads，链接指向文章，不能证明视频可播放或已查全站。",
-        "search --query 'wechat_channels:腾讯' --read-limit 2 --limit 3"),
+        "search --query 'wechat_channels:腾讯' --allow-source anysearch --read-limit 2 --limit 3"),
     "kuaishou": (
         "GraphQL 热榜、精选与发现页、快手公开短视频、作品作者卡片、公开直播页与网页索引。",
         "合集支持 kuaishou:brilliant 和 kuaishou:discover。精选不可用时可退至发现页，标记 discovery_feed_only。索引失效时只在这些公开文案里找原词。查资料可在 profiles 后放公开短视频链接并加 --no-posts，"

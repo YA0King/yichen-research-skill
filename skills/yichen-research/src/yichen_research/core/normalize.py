@@ -284,6 +284,21 @@ def extract_metrics(stats: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Optional
     return metrics, approx_flags, missing
 
 
+# Plain-language notes for warnings a reader could otherwise misread. Codes stay unchanged in JSON.
+WARNING_HINTS = {
+    "linkedin_jobs_default": "LinkedIn 免费关键词搜索默认返回公开职位（招聘），不是帖子。"
+                             "搜帖子请用 --search-type posts --allow-source anysearch（匿名公开索引）。",
+    "linkedin_jobs": "结果是 LinkedIn 公开职位。",
+    "platform_bot_check": "平台要求本机网络登录或人机验证（与出口 IP 有关），字幕、评论、互动量会缺失。"
+                          "免费层不带 cookie，可稍后重试、换网络或配置官方钥匙。",
+    "network_unreachable": "本次有连接层失败，见 network 字段。public_search_unavailable 等代码此时不代表平台或索引不可用。",
+    "transcript_unavailable": "没有拿到字幕或文字稿。",
+    "metadata_only": "只拿到标题、作者等元数据，没有正文或互动量。",
+    "title_only": "只拿到标题。",
+    "limit_capped": "返回条数少于 --limit：上游榜单只有这么多，或大页请求失败后已按 20 条重取。",
+}
+
+
 def render_envelope_markdown(envelope: ResearchEnvelope, max_items: Optional[int] = 50) -> str:
     """Render a minimal, high-signal Markdown view for humans and AI Agents."""
     header_bits = [f"status: `{envelope.status}`", f"items: `{len(envelope.items)}`"]
@@ -313,6 +328,9 @@ def render_envelope_markdown(envelope: ResearchEnvelope, max_items: Optional[int
         f"# {envelope.action} ({len(envelope.items)})",
         "- " + " | ".join(header_bits),
     ]
+    network = envelope.coverage.get("network")
+    if isinstance(network, dict) and network.get("hint"):
+        lines.append(f"- 网络：{network.get('failed_connections', 0)} 次连接失败。{network['hint']}")
 
     from .products import PRODUCTS
     labels = {"observed": "有实质记录", "limited": "受限", "missing": "缺失", "pending": "等待返回",
@@ -357,7 +375,8 @@ def render_envelope_markdown(envelope: ResearchEnvelope, max_items: Optional[int
         if review.get("pricing"):
             lines.append("- [试用资格与积分规则](" + review["pricing"] + ")")
     for warning in envelope.coverage.get("warnings", []):
-        lines.append(f"- {warning}")
+        hint = WARNING_HINTS.get(warning)
+        lines.append(f"- {warning}：{hint}" if hint else f"- {warning}")
     for step in envelope.coverage.get("attempts", []):
         wait = f" · retry in {step['retry_after_seconds']}s" if step.get("retry_after_seconds") else ""
         lines.append(f"- [{step['platform']}] {step['route']} · {step['outcome']} · {step['count']}{wait}")

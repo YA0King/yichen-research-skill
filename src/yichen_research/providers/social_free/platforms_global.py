@@ -65,6 +65,7 @@ def _skip_auxiliary(name: str) -> bool:
     if scope is None or not scope.strict:
         return False
     scope.blocked.add(name)
+    scope.reasons.setdefault(name, "strict")
     return True
 
 
@@ -212,6 +213,7 @@ def youtube_post(
         True,
     )
     transcript: Optional[str] = None
+    bot_check: List[str] = []
     if watch_resp.status == 429:
         raise PublicSourceError("public_read_limited", "YouTube watch page rate limited.",
                                 delay=retry_after(watch_resp.headers))
@@ -222,6 +224,10 @@ def youtube_post(
         micro = ((player.get("microformat") or {}).get("playerMicroformatRenderer")) or {}
         if vd.get("videoId") and vd["videoId"] != vid:
             raise PublicSourceError("public_identity_mismatch", "YouTube returned a different video.")
+        playability = player.get("playabilityStatus") if isinstance(player.get("playabilityStatus"), dict) else {}
+        if playability.get("status") == "LOGIN_REQUIRED" and not vd.get("videoId"):
+            # YouTube asked this network to sign in. Transcripts, comments and metrics need that page.
+            bot_check = ["platform_bot_check"]
         if vd.get("title") or vd.get("videoId"):
             if include_transcript:
                 with suppress(*OPTIONAL_ERRORS):
@@ -291,7 +297,7 @@ def youtube_post(
                 )
             ],
             ytd,
-            {"backend": "youtube_ytdlp"},
+            {"backend": "youtube_ytdlp", "warnings": bot_check},
         )
 
     oe = transport("GET", f"https://www.youtube.com/oembed?url={urllib.parse.quote(canonical, safe='')}&format=json", {}, None, 10.0, True)
@@ -319,7 +325,7 @@ def youtube_post(
             )
         ],
         od,
-        {"backend": "youtube_oembed", "warnings": ["metadata_only"]},
+        {"backend": "youtube_oembed", "warnings": ["metadata_only", *bot_check]},
     )
 
 

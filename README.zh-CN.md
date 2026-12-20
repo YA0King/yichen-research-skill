@@ -57,7 +57,9 @@ yichen-research --tier free --platform-only comments 'https://www.tiktok.com/@cr
 
 > 使用 yichen-research，用包内的 `scripts/run.py` 分别运行 `--version` 和 `matrix --platform tiktok --format markdown`，告诉我版本和 TikTok 支持的操作。全程离线。
 
-核心功能只依赖 Python 标准库。部分在线来源另需 `yt-dlp`、平台 API 或已授权的本地工具。
+核心功能只依赖 Python 标准库。部分在线来源另需 `yt-dlp`、平台 API 或已授权的本地工具。`yt-dlp` 可装在运行本工具的 Python 或虚拟环境里，也可用 `YICHEN_RESEARCH_YTDLP` 指定绝对路径。
+
+免费层遵守 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`，不读系统代理设置。只能经代理出网的云主机或容器先设好这些变量；设 `YICHEN_RESEARCH_PROXY=off` 可强制直连。连接失败时结果里的 `network` 字段会写明失败主机和代理状态。`doctor --live` 默认每平台只抽一格，`doctor --live --probe search` 抽测 16 个平台的关键词搜作品。
 
 ### 不用 npx 安装
 

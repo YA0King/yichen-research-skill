@@ -50,7 +50,7 @@ _NO_AUTO_CHARGE = frozenset({
     "source_restricted",
     "empty_result", "public_comments_empty", "unsupported_filter", "public_search_limited", "public_search_unavailable",
     "public_quota_exhausted", "public_login_required", "public_identity_mismatch", "public_index_disabled", "public_timeout",
-    "public_profile_not_found", "yt_dlp_missing",
+    "public_profile_not_found", "yt_dlp_missing", "wrong_link_type",
     "public_parse_failed", "share_unavailable", "invalid_target", "public_access_required", "public_read_limited",
 })
 

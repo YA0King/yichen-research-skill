@@ -633,16 +633,64 @@ class Evidence:
                 writer.writerow(values)
 
 
+_EXPECTED_JSON = ("Expected the JSON output of the comments command (items), a saved plan-status result "
+                  "that delivered comments, or comment details CSV (csv_items).")
+# Bare IDs a comments command accepts. They name the post the same way the lookup did.
+_BARE_POSTS = {
+    "bilibili": (re.compile(r"BV[0-9A-Za-z]{10}"), "https://www.bilibili.com/video/{}"),
+    "youtube": (re.compile(r"[A-Za-z0-9_-]{11}"), "https://www.youtube.com/watch?v={}"),
+}
+
+
+def _is_envelope(data) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("items"), list) and "results" not in data
+
+
 def _plan_rows(data) -> Iterator[tuple[tuple[int, int], dict]]:
-    """Comment rows from a saved plan-status result. Provider text stays untrusted.
+    """Comment rows from a saved plan-status result or a comments envelope. Provider text stays untrusted.
 
     The shape is checked at once. The rows are made one at a time, so the record limit stops the reading.
     """
+    if _is_envelope(data) or (isinstance(data, list) and data and all(_is_envelope(d) for d in data)):
+        envelopes = data if isinstance(data, list) else [data]
+        if not any(isinstance(it, dict) and it.get("item_type") == "comment"
+                   for env in envelopes for it in env["items"]):
+            raise ValueError("The JSON has no comment items. Run the comments command on a post link first, "
+                             "then pass its JSON output. " + _EXPECTED_JSON)
+        return _envelope_comments(envelopes)
     results = data.get("results") if isinstance(data, dict) else None
     if not isinstance(results, list) or not any(
             isinstance(post, dict) and isinstance(post.get("comments"), list) for post in results):
-        raise ValueError("Expected comment details (csv_items) or a saved plan-status result that delivered comments.")
+        raise ValueError(_EXPECTED_JSON)
     return _plan_comments(results, _attribution(data))
+
+
+def _envelope_comments(envelopes: list) -> Iterator[tuple[tuple[int, int], dict]]:
+    """Rows from `comments` output of any tier. Each item already names its post or comment link."""
+    def said(value) -> str:
+        return "" if value is None or isinstance(value, (dict, list, bool)) else str(value)
+
+    for p, env in enumerate(envelopes, 1):
+        parent = _attribution({k: v for k, v in env.items() if k != "items"})
+        for c, item in enumerate(env["items"], 1):
+            if not isinstance(item, dict) or item.get("item_type") not in (None, "comment"):
+                continue  # posts or profiles in the same output are not comment records
+            platform = normalize_platform(said(item.get("platform")))
+            link = said(item.get("canonical_url")).strip()
+            bare = _BARE_POSTS.get(platform)
+            if bare and bare[0].fullmatch(link):
+                link = bare[1].format(link)
+            extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+            metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else {}
+            row = {"status": "completed", "platform": said(item.get("platform")), "post_url": link,
+                   "comment_id": said(item.get("item_id")).strip(), "text": said(item.get("text")),
+                   "likes": said(metrics.get("likes")), "replies_count": said(metrics.get("comments")),
+                   "published_at": said(item.get("published_at")),
+                   "author_handle": said(item.get("author_handle")), "author_name": said(item.get("author_name")),
+                   "extra": extra}
+            if item.get("source_tier") == "free":
+                row["provider_id"] = "social_free"  # policy only: free Reddit evidence stays non-commercial
+            yield (p, c), dict(row, **{k: v for k, v in parent.items() if k not in row})
 
 
 def _plan_comments(results: list, parent: dict) -> Iterator[tuple[tuple[int, int], dict]]:
@@ -683,8 +731,11 @@ def analyze_files(files: Iterable[str], output: Optional[str] = None, *, commerc
         remaining -= len(raw)
         digest = hashlib.sha256(raw).hexdigest()
         text = raw.decode("utf-8-sig")
-        if text.lstrip()[:1] == "{":
-            rows = _plan_rows(json.loads(text))
+        if text.lstrip()[:1] in {"{", "["}:
+            data = json.loads(text)
+            if isinstance(data, dict) and data.get("ok") is False and "items" not in data:
+                raise ValueError("The JSON is an error result, not comments. Rerun the lookup, then pass its output.")
+            rows = _plan_rows(data)
             result.files.append({"file": f"F{index}", "sha256": digest})
             for (p, c), row in rows:
                 result.add(row, f"F{index}:P{p}:C{c}", source_row=(digest, p, c))
@@ -694,7 +745,8 @@ def analyze_files(files: Iterable[str], output: Optional[str] = None, *, commerc
         detail = "comment_id" in fields and {"post_url", "target"}.intersection(fields)
         if (not {"status", "text"} <= set(fields) or not (detail or "reference" in fields)
                 or len(set(fields)) != len(fields) or "" in fields or len(fields) > 64):
-            raise ValueError("Expected comment details (csv_items) with status, text and a reference or comment_id with post_url or target.")
+            raise ValueError("Expected comment details (csv_items) with status, text and a reference or comment_id with post_url or target, "
+                             "or the JSON output of the comments command.")
         result.files.append({"file": f"F{index}", "sha256": digest})
         for record, values in enumerate(reader, 2):
             if not values:

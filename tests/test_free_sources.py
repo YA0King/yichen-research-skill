@@ -55,6 +55,67 @@ class ReadGuards(unittest.TestCase):
             self.rejects(code, platforms_cn.bilibili_comments, bv, transport=calls)
             self.assertEqual(calls.call_count, 1)
 
+    def test_bv_comments_stop_at_access_denials(self):
+        for status, payload in [(401, ""), (403, ""), (200, {"code": -101}), (200, {"code": -403})]:
+            for prefix in ([], [response("", 502)]):
+                with self.subTest(status=status, payload=payload, previous=len(prefix)):
+                    calls = wire(*prefix, response(payload, status))
+                    self.rejects("public_access_required", platforms_cn.bilibili_comments,
+                                 "BV1GJ411x7h7", transport=calls)
+                    self.assertEqual(calls.call_count, len(prefix) + 1)
+
+    def test_bv_comments_respect_direct_only_and_commercial(self):
+        for option in ("platform_only", "commercial"):
+            calls = wire(response("", 412), response("", 412))
+            env = SocialFreeProvider(calls).fetch("comments", ["https://www.bilibili.com/video/BV1GJ411x7h7"],
+                                                  **{option: True})
+            self.assertFalse(env.items)
+            self.assertEqual(env.errors[0]["code"], "source_restricted")
+            self.assertEqual(calls.call_count, 2)
+            self.assertTrue(all(urlsplit(c.args[1]).hostname == "api.bilibili.com"
+                                for c in calls.call_args_list))
+
+    def test_bv_resolution_falls_back_to_uapi_after_both_bilibili_endpoints_fail(self):
+        bv = "BV1GJ411x7h7"
+        uapi = {"bvid": bv, "aid": 99, "title": "demo", "desc": "", "owner": {"name": "up"},
+                "stat": {}, "pubdate": 1700000000, "duration": 1}
+        success = {"code": 0, "data": {"replies": [
+            {"rpid_str": "13", "oid": 99, "root": "0",
+             "content": {"message": "via uapi aid"}, "member": {"uname": "甲", "mid": 7},
+             "like": 1, "rcount": 0, "ctime": 1700000100}]}}
+        seen = []
+
+        def transport(method, url, *args):
+            seen.append(url)
+            if "view/detail" in url or urlsplit(url).path.endswith("/x/web-interface/view"):
+                return response("", 412)
+            if "uapis.cn" in url:
+                return response(uapi)
+            if "v2/reply/main" in url:
+                return response(success)
+            raise AssertionError(f"unexpected url {url}")
+
+        calls = Mock(side_effect=transport)
+        xs, _, meta = platforms_cn.bilibili_comments(bv, transport=calls)
+        self.assertEqual([x.item_id for x in xs], ["13"])
+        self.assertEqual(xs[0].text, "via uapi aid")
+        self.assertEqual(meta["aid_source"], "uapi")
+        self.assertTrue(any("uapis.cn" in u for u in seen))
+
+    def test_bv_resolution_never_calls_replies_when_every_source_fails(self):
+        bv = "BV1GJ411x7h7"
+
+        def transport(method, url, *args):
+            if "v2/reply" in url:
+                raise AssertionError("reply endpoint must not be called without an aid")
+            return response("", 412)
+
+        calls = Mock(side_effect=transport)
+        with self.assertRaises(RuntimeError):
+            platforms_cn.bilibili_comments(bv, transport=calls)
+        requested = [c.args[1] for c in calls.call_args_list]
+        self.assertFalse(any("reply" in u for u in requested))
+
     def test_wikidata_recovery_after_exhaustion_respects_scope(self):
         for disabled in (False, True):
             transport = wire({"search": [{"label": "Ada Lovelace", "id": "Q1"}]},

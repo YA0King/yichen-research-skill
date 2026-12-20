@@ -167,10 +167,18 @@ class QuoteResult:
                      if type(row.get(key)) is int}
             if self.action == "search" and row.get("billing_basis") in ("searched_units", "delivered_accounts", "nonempty_list"):
                 terms["billing_basis"] = row["billing_basis"]
+            # One page is the smallest unit. A page never exceeds the platform maximum, so asking
+            # for a full single page is always possible at the same price.
+            unit, wanted = terms.get("billing_unit_items"), terms.get("effective_limit")
+            if (unit and wanted and 0 < wanted < unit and terms.get("reserved_pages", 1) == 1):
+                terms["same_price_up_to"] = unit
             if terms:
                 units.append({"index": index, **terms})
         if units:
             out["billing_terms"] = units
+            if any("same_price_up_to" in row for row in units):
+                out["page_billing_note"] = ("按页计费：不足一页也按整页预留和扣费。billing_terms 中带 "
+                                            "same_price_up_to 的输入，把 --limit 提高到该条数不加价。")
         hint = self.raw.get("planning")
         if isinstance(hint, dict) and hint.get("scope") == "profile_and_posts":
             out["planning"] = {"scope": "profile_and_posts", "command": "plan",

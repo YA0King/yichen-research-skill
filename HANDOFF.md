@@ -1,3 +1,6 @@
+> 进行中 fix/yr-paid-review-1221（2026-12-21，未提交未推送）：按云天明评测修付费层。`plan --goal` 接受九类能力名并本地校验，服务端拒绝时保留原因，`plan`/`quote` 标注 `same_price_up_to`。见 tests/test_task_plan.py，Python 3.9/3.12/3.13 全量离线 888 项通过、联网 0。
+> 免费层在 fix/yr-free-review-1221 另行处理；服务端配套改动在 socialbatch-suite 分支 fix/sb-plan-vocab-1221（全套 205 通过）。合并、发版、部署均待逸尘批准。复盘、询价回执与评测原文：~/socialbatchapi/work/yuntianming-review-1221/。
+
 # Yichen Research 0.16.0
 
 - 文字稿提示 `needs_transcript_budget` 时沿用原清单补填单条预算，重新询价后再确认整单。TinyFish 单次搜索必须另行接受潜在扣费。

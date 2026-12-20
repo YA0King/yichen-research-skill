@@ -153,7 +153,9 @@ yichen-research --tier free search --query 'weibo:央视新闻' --candidates - -
 
 ## 收费前核对交付内容
 
-用户要找账号，用 `plan --goal search_accounts --platform xiaohongshu --query 咖啡 --limit 20`。用户指定合集，用 `plan --goal collection --platform youtube --query 合集ID`。用户要平台热榜，用 `plan --goal trending --platform douyin`。若计划类型和用户需求不符，立即停止。不要自行移除地区、类型、筛选条件或改用别的产品。
+`plan --goal` 直接填上表的能力名，CLI 会换成服务端名称；写错时本地报错，不发请求。用户按关键词找作品，用 `plan --goal search_posts --platform xiaohongshu --query 咖啡 --limit 20`。用户要找账号，用 `plan --goal search_accounts --platform xiaohongshu --query 咖啡 --limit 20`。用户指定合集，用 `plan --goal collection --platform youtube --query 合集ID`。用户要平台热榜，用 `plan --goal trending --platform douyin`。计划返回 `unsupported` 时，转述 `summary` 里的原因和替代平台，说明未扣费，不要说成服务异常。若计划类型和用户需求不符，立即停止。不要自行移除地区、类型、筛选条件或改用别的产品。
+
+询价结果带 `page_billing`（`plan`）或 `page_billing_note`（`quote`）时，告诉用户：不足一页也按整页预留和扣费，`same_price_up_to` 条以内不加价。由用户决定是否改 `--limit` 并重新询价，不要自行放大。
 
 小红书和 Facebook 搜账号最多 40 个，每 20 个一档。只要第二档搜索成功，即使全是重复账号也收第二档，没搜或第二档失败只收已成功的第一档。整次无有效结果或失败不收费。其他平台按去重后的交付量计档。合集和热榜只取首批，有效结果至少一条收一档，空结果和失败不收费。
 

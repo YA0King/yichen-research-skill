@@ -128,3 +128,136 @@ class TaskPlan(unittest.TestCase):
                 self.assertEqual(main(["matrix", "--live", "--format", "markdown"]), 0)
             self.assertIn("Paid (live)", out.getvalue())
             self.assertNotIn("catalog only", out.getvalue().lower())
+
+
+class PlannerVocabulary(unittest.TestCase):
+    """Reviewer case 2026-12-20: `plan --goal search_posts` read as 'post search unsupported' on all 16 platforms."""
+
+    PRICES = {"platforms": [
+        {"platform": "xiaohongshu", "search_unit_items": 20, "search_max_items": 20},
+        {"platform": "bilibili", "search_unit_items": 20, "search_max_items": 40},
+        {"platform": "weibo", "search_unit_items": 22, "search_max_items": 33},
+    ]}
+
+    def run_cli(self, args, plan=None, prices=None, code=0):
+        import json
+        calls = []
+
+        def fake(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if path == "/v1/pricing":
+                if isinstance(prices, Exception):
+                    raise prices
+                return 200, prices if prices is not None else self.PRICES
+            return 200, plan if plan is not None else {"status": "ready", "steps": [{"kind": "search"}]}
+
+        with patch.object(SocialBatchClient, "_request", side_effect=fake), \
+                redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()):
+            self.assertEqual(main(args), code)
+        return json.loads(out.getvalue()), calls
+
+    def test_product_ids_are_sent_as_planner_goals(self):
+        for goal, sent, extra in (("search_posts", "search", ["--platform", "xiaohongshu", "--query", "coffee"]),
+                                  ("account_posts", "posts", ["--target", "x:example"]),
+                                  ("post", "content", ["--target", "x:example"]),
+                                  ("search", "search", ["--platform", "xiaohongshu", "--query", "coffee"])):
+            with self.subTest(goal=goal):
+                _, calls = self.run_cli(["plan", "--goal", goal, *extra])
+                self.assertEqual(calls[0][:2], ("POST", "/v1/plan"))
+                self.assertEqual(calls[0][2]["json_body"]["goal"], sent)
+        _, calls = self.run_cli(["plan", "--target", "x:example", "--choice", "account_posts"])
+        self.assertEqual(calls[0][2]["json_body"]["choice"], "posts")
+
+    def test_unknown_goal_is_rejected_before_sharing(self):
+        for option in ("--goal", "--choice"):
+            with self.subTest(option=option):
+                data, calls = self.run_cli(["plan", option, "search_postz", "--platform", "xiaohongshu",
+                                            "--query", "coffee"], code=2)
+                self.assertEqual(calls, [])
+                self.assertIn("search_posts", data["error"])
+                self.assertIn("请求未发送", data["error"])
+
+    def test_run_plan_sends_the_same_planner_goal(self):
+        run = ["--tier", "sba", "run-plan", "--goal", "search_posts", "--platform", "xiaohongshu",
+               "--query", "coffee", "--plan-id", "c" * 64, "--request-id", "test-5678",
+               "--max-credits", "465", "--confirm"]
+        _, calls = self.run_cli(run, plan={"status": "queued"})
+        self.assertEqual(calls[-1][1], "/v1/plan/run")
+        self.assertEqual(calls[-1][2]["json_body"]["goal"], "search")
+
+    def test_refusal_keeps_reason_and_cannot_run(self):
+        reason = ("Account search is not available for LinkedIn yet. Use search_type='posts' for keyword "
+                  "search there. You were not charged.")
+        refusal = {"status": "unsupported", "summary": reason, "warnings": [reason], "steps": [],
+                   "alternatives": [], "reserved_credits": 0}
+        args = ["--goal", "search_accounts", "--platform", "linkedin", "--query", "coffee"]
+        data, _ = self.run_cli(["plan", *args], plan=refusal)
+        self.assertEqual((data["status"], data["summary"]), ("unsupported", reason))
+        self.assertNotIn("服务端未确认", str(data))
+        _, calls = self.run_cli(["--tier", "sba", "run-plan", *args, "--plan-id", "d" * 64,
+                                 "--request-id", "test-9012", "--max-credits", "100", "--confirm"],
+                                plan=refusal, code=2)
+        self.assertNotIn("/v1/plan/run", [c[1] for c in calls])
+        # A server that claims "ready" for a different product still stops.
+        wrong = {"status": "ready", "goal": "search", "steps": [{"kind": "search"}], "plan_id": "e" * 64}
+        data, _ = self.run_cli(["plan", *args], plan=wrong, code=2)
+        self.assertIn("服务端未确认", data["error"])
+
+    def test_page_billing_note(self):
+        def ready(platform, wanted, **step):
+            return {"status": "ready", "platform": platform, "effective_limit": wanted, "reserved_credits": 465,
+                    "steps": [dict({"kind": "search", "max_credits": 465}, **step)]}
+        base = ["plan", "--goal", "search_posts", "--query", "coffee", "--platform"]
+        data, _ = self.run_cli([*base, "xiaohongshu", "--limit", "5"], plan=ready("xiaohongshu", 5))
+        self.assertEqual(data["page_billing"]["same_price_up_to"], 20)
+        self.assertEqual(data["page_billing"]["pages"], 1)
+        self.assertIn("465 积分", data["page_billing"]["note"])
+        self.assertEqual(data["reserved_credits"], 465)
+        data, _ = self.run_cli([*base, "bilibili", "--limit", "30"], plan=ready("bilibili", 30))
+        self.assertEqual((data["page_billing"]["pages"], data["page_billing"]["same_price_up_to"]), (2, 40))
+        data, _ = self.run_cli([*base, "weibo", "--limit", "30"], plan=ready("weibo", 30))
+        self.assertEqual(data["page_billing"]["same_price_up_to"], 33)  # never beyond the platform maximum
+        for platform, wanted in (("xiaohongshu", 20), ("bilibili", 40)):
+            data, _ = self.run_cli([*base, platform], plan=ready(platform, wanted))
+            self.assertNotIn("page_billing", data)
+        from yichen_research.providers.social_sba.client import SocialBatchError
+        data, _ = self.run_cli([*base, "xiaohongshu"], plan=ready("xiaohongshu", 5),
+                               prices=SocialBatchError("offline"))
+        self.assertEqual(data["status"], "ready")
+        self.assertNotIn("page_billing", data)
+        # List steps carry their own page size, so no price lookup is needed.
+        accounts = {"status": "ready", "goal": "search_accounts", "platform": "douyin", "effective_limit": 5,
+                    "steps": [{"kind": "search_accounts", "search_type": "accounts", "billing_unit_items": 20,
+                               "max_credits": 60}]}
+        data, calls = self.run_cli(["plan", "--goal", "search_accounts", "--platform", "douyin",
+                                    "--query", "coffee", "--limit", "5"], plan=accounts)
+        self.assertEqual(data["page_billing"]["same_price_up_to"], 20)
+        self.assertIn("60 积分", data["page_billing"]["note"])
+        self.assertNotIn("/v1/pricing", [c[1] for c in calls])
+
+    def test_posts_goal_with_keyword_points_to_post_search(self):
+        refusal = {"status": "unsupported", "summary": "请指定搜索后所需的内容。", "steps": []}
+        data, _ = self.run_cli(["plan", "--goal", "posts", "--platform", "xiaohongshu", "--query", "coffee"],
+                               plan=refusal)
+        self.assertIn("--goal search_posts", data["hint"])
+        data, _ = self.run_cli(["plan", "--goal", "posts", "--target", "x:example"], plan=refusal)
+        self.assertNotIn("hint", data)
+
+
+class RawQuotePageBilling(unittest.TestCase):
+    def quote(self, **row):
+        from yichen_research.core.interface import QuoteResult
+        return QuoteResult(provider_id="social_sba", action="search", total_items=1, valid_items=1, invalid_items=0,
+                           items=[dict(valid=True, **row)], raw={"search_type": "posts"}).to_public_dict()
+
+    def test_partial_single_page_is_explained(self):
+        out = self.quote(effective_limit=5, billing_unit_items=20, reserved_pages=1)
+        self.assertEqual(out["billing_terms"][0]["same_price_up_to"], 20)
+        self.assertIn("不加价", out["page_billing_note"])
+        for row in (dict(effective_limit=20, billing_unit_items=20, reserved_pages=1),
+                    dict(effective_limit=30, billing_unit_items=20, reserved_pages=2),
+                    dict(effective_limit=5, reserved_pages=1)):
+            with self.subTest(row=row):
+                out = self.quote(**row)
+                self.assertNotIn("same_price_up_to", out["billing_terms"][0])
+                self.assertNotIn("page_billing_note", out)

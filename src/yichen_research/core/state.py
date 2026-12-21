@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import statistics
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -182,8 +181,17 @@ def aggregate_for_agent(
         if lk >= 0:
             likes_vals.append(lk)
 
-    median_views = int(statistics.median(views_vals)) if views_vals else None
-    median_likes = int(statistics.median(likes_vals)) if likes_vals else None
+    def _median_int(vals):
+        # statistics.median averages via float and OverflowErrors on huge
+        # saved metrics (e.g. views=10**400 with an even sample count).
+        ordered = sorted(vals)
+        mid = len(ordered) // 2
+        if len(ordered) % 2:
+            return ordered[mid]
+        return (ordered[mid - 1] + ordered[mid]) // 2
+
+    median_views = _median_int(views_vals) if views_vals else None
+    median_likes = _median_int(likes_vals) if likes_vals else None
 
     ranked = sorted(deduped, key=_engagement, reverse=True)
 
@@ -192,10 +200,12 @@ def aggregate_for_agent(
     for it in ranked[:top_n]:
         metrics = _report_metrics(it)
         _, views = _engagement(it)
+        # Cap the ratio: views/median via float OverflowErrors on huge metrics.
         outlier_ratio = (
-            round(views / median_views, 2)
+            round(min(views / median_views, 1e15), 2)
             if views >= 0 and median_views and median_views > 0
-            else None
+            and views <= median_views * 10**15
+            else (1e15 if views >= 0 and median_views and median_views > 0 else None)
         )
         entry: Dict[str, Any] = {
             "platform": it.platform,

@@ -35,6 +35,22 @@ from .providers.social_tiered.search_scope import (LIST_ACTIONS, canonical_queri
                                                   filters_match, list_queries, query_options)
 
 
+_MAX_JSON_INPUT_BYTES = 64 * 1024 * 1024
+
+
+def _read_json_file(name: str) -> Any:
+    """Bounded JSON file read (aggregate/merge-gaps inputs were read unbounded,
+    unlike comment-evidence/handoff which already cap their inputs)."""
+    with Path(name).open("rb") as stream:
+        raw = stream.read(_MAX_JSON_INPUT_BYTES + 1)
+    if len(raw) > _MAX_JSON_INPUT_BYTES:
+        raise ValueError("Input JSON too large. Split it into smaller files.")
+    # Reject NaN/Infinity: not valid JSON, and they poison downstream stats.
+    def _reject_constant(name):
+        raise ValueError(f"Invalid JSON constant {name}.")
+    return json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_constant)
+
+
 def _autoload_dotenv(dotenv_path: Optional[Path] = None) -> Dict[str, str]:
     """Load missing settings. Keep a disk-sourced paid key local to this registry."""
     # Ambient working directories may contain untrusted CLI, proxy or credential settings.
@@ -45,7 +61,7 @@ def _autoload_dotenv(dotenv_path: Optional[Path] = None) -> Dict[str, str]:
         return {}
     provider_options: Dict[str, str] = {}
     try:
-        for raw_line in target.read_text(encoding="utf-8").splitlines():
+        for raw_line in target.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -156,6 +172,23 @@ def _deliver(envelope: ResearchEnvelope, args: argparse.Namespace) -> int:
 
 def _item_from_dict(raw: Dict[str, Any]) -> NormalizedItem:
     # Saved output is never a live provider. Check only the exported fields on import.
+    # Malformed field types are a clean ValueError, never a TypeError traceback
+    # or silently stringified garbage (e.g. platform "['x']").
+    if not isinstance(raw, dict):
+        raise ValueError("Saved result items must be JSON objects.")
+    for field in ("metrics", "approx_metrics"):
+        if raw.get(field) is not None and not isinstance(raw[field], dict):
+            raise ValueError(f"Saved item field '{field}' must be an object.")
+    missing = raw.get("missing_fields")
+    if missing is not None and (not isinstance(missing, list)
+                                 or not all(isinstance(f, str) for f in missing)):
+        raise ValueError("Saved item field 'missing_fields' must be a list of strings.")
+    for field in ("source_domain", "platform", "item_type", "canonical_url", "url",
+                  "item_id", "id", "title", "text", "transcript", "author_name",
+                  "author_handle", "author", "author_id", "published_at"):
+        value = raw.get(field)
+        if value is not None and not isinstance(value, (str, int, float)):
+            raise ValueError(f"Saved item field '{field}' must be a string.")
     public = (raw.get("provider_id") in (None, "social_free") and raw.get("source_domain") in (None, "social")
               and (raw.get("provider_id") == "social_free" or raw.get("source_tier") not in ("official", "sba")))
     item = NormalizedItem(
@@ -174,7 +207,7 @@ def _item_from_dict(raw: Dict[str, Any]) -> NormalizedItem:
         published_at=raw.get("published_at"),
         metrics=dict(raw.get("metrics") or {}),
         approx_metrics=dict(raw.get("approx_metrics") or {}),
-        missing_fields=list(raw.get("missing_fields") or []),
+        missing_fields=list(missing or []),
         extra=dict(raw["extra"]) if isinstance(raw.get("extra"), dict) else {},
     )
     item.extra.update(restrictions(raw, free=public))
@@ -642,12 +675,13 @@ def _run(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.command == "merge-gaps":
             from .gap_merge import merge_gaps
-            free, paid = (json.loads(Path(name).read_text(encoding="utf-8"))
+            free, paid = (_read_json_file(name)
                           for name in (args.free_json, args.supplement_json))
             if args.original_supplement:
-                original = json.loads(Path(args.original_supplement).read_text(encoding="utf-8"))
+                original = _read_json_file(args.original_supplement)
                 if (not isinstance(original, dict) or not isinstance(paid, dict)
-                        or not original.get("batch_id") or not paid.get("billing", {}).get("batch_lookup")
+                        or not isinstance(paid.get("billing"), dict)
+                        or not original.get("batch_id") or not paid["billing"].get("batch_lookup")
                         or any(original.get(k) != paid.get(k) for k in ("action", "batch_id"))
                         or original.get("items") and original["items"] != paid.get("items")
                         or any(k in paid and paid[k] != original.get(k)
@@ -681,10 +715,13 @@ def _run(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.command == "aggregate":
-            raw = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
+            raw = _read_json_file(args.input_json)
             if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
                 raise ValueError("Input JSON must be an object containing an 'items' list.")
-            items = [_item_from_dict(it) for it in raw["items"] if isinstance(it, dict)]
+            if "count" in raw and (type(raw["count"]) is not int or raw["count"] != len(raw["items"])):
+                raise ValueError("Input JSON 'count' does not match its 'items' list.")
+            # Non-object items were silently dropped, corrupting total_input_items.
+            items = [_item_from_dict(it) for it in raw["items"]]
             parent = restrictions(raw)
             enforce(parent, args.commercial)
             for item in items:
@@ -942,7 +979,10 @@ def _run(argv: Optional[List[str]] = None) -> int:
             env = provider.fetch_batch(args.batch_id, offset=args.offset, wait=args.wait)
             return _deliver(env, args)
 
-    except (SocialBatchError, KeyError, ValueError, OSError, sqlite3.Error, NotImplementedError) as exc:
+    # TypeError/AttributeError/OverflowError: malformed saved JSON / huge
+    # numbers must surface as rc=2 JSON, never a traceback (boundary fuzz).
+    except (SocialBatchError, KeyError, ValueError, OSError, sqlite3.Error, NotImplementedError,
+            RecursionError, TypeError, AttributeError, OverflowError) as exc:
         err: Dict[str, Any] = {"ok": False, "error": _redact_secrets(exc)}
         if isinstance(exc, SocialBatchError):
             if exc.status_code is not None:

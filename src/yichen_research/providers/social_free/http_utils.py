@@ -16,11 +16,13 @@ import stat
 import socket
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -157,12 +159,25 @@ class HttpResponse:
     url: str
     headers: Dict[str, str]
     body: bytes
+    # Memoised decodings, keyed by body identity so reassigning body invalidates.
+    # Callers routinely call text()/json() several times on one response (and the
+    # transport layer may parse JSON for rate-limit codes before the caller does).
+    _text_cache: Optional[Tuple[bytes, str]] = field(default=None, repr=False, compare=False)
+    _json_cache: Optional[Tuple[bytes, Any]] = field(default=None, repr=False, compare=False)
 
     def text(self) -> str:
-        return self.body.decode("utf-8", errors="replace")
+        cached = self._text_cache
+        if cached is None or cached[0] is not self.body:
+            cached = (self.body, self.body.decode("utf-8", errors="replace"))
+            self._text_cache = cached
+        return cached[1]
 
     def json(self) -> Any:
-        return json.loads(self.text())
+        cached = self._json_cache
+        if cached is None or cached[0] is not self.body:
+            cached = (self.body, json.loads(self.text()))
+            self._json_cache = cached
+        return cached[1]
 
 
 HttpTransport = Callable[
@@ -529,14 +544,37 @@ def trusted_tool_path(path: Path, *, directory: bool = False) -> bool:
         return False
 
 
+# trusted_tool_path stats every parent of every candidate, and resolve_binary is
+# called per yt-dlp invocation / doctor check. Cache keyed by everything the
+# result depends on (PATH, HOME, cwd); a changed environment misses the cache.
+_TOOL_CACHE: Dict[Tuple[Any, ...], Tuple[float, Any]] = {}
+_TOOL_CACHE_TTL = 10.0  # bounds staleness if a tool is installed mid-process
+
+
+def _tool_cache_key(name: str) -> Tuple[Any, ...]:
+    try:
+        cwd = str(Path.cwd())
+    except OSError:
+        cwd = ""
+    return (name, os.environ.get("PATH", ""), os.environ.get("HOME", ""), cwd)
+
+
 def _tool_dirs() -> List[str]:
+    key = _tool_cache_key("")
+    cached = _TOOL_CACHE.get(key)
+    if cached is not None and time.monotonic() - cached[0] < _TOOL_CACHE_TTL:
+        return list(cached[1])
     # Never search the working tree, empty/relative entries, or temporary PATH overrides.
     home = Path.home()
     roots = {Path(p) for p in ("/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin")}
     roots.update(home / p for p in ("bin", ".local/bin", ".npm-global/bin", ".cargo/bin", ".volta/bin"))
-    return [p for p in os.get_exec_path() if (Path(p) in roots or
+    dirs = [p for p in os.get_exec_path() if (Path(p) in roots or
             (p.endswith("/bin") and home / ".nvm/versions/node" in Path(p).parents))
             and trusted_tool_path(Path(p), directory=True)]
+    if len(_TOOL_CACHE) > 64:
+        _TOOL_CACHE.clear()
+    _TOOL_CACHE[key] = (time.monotonic(), dirs)
+    return list(dirs)
 
 
 def resolve_binary(name: str) -> str:
@@ -545,6 +583,10 @@ def resolve_binary(name: str) -> str:
         return ""
     if name.startswith("~") and not name.startswith("~/"):
         return ""
+    key = _tool_cache_key(name)
+    cached = _TOOL_CACHE.get(key)
+    if cached is not None and time.monotonic() - cached[0] < _TOOL_CACHE_TTL:
+        return cached[1]
     binary = Path(name).expanduser()
     if binary.is_absolute():
         candidates = [binary]
@@ -554,10 +596,15 @@ def resolve_binary(name: str) -> str:
         candidates.extend(d / name for d in (home / ".local/bin", home / ".npm-global/bin", Path("/opt/homebrew/bin")))
     else:
         return ""
+    found = ""
     for candidate in candidates:
         if trusted_tool_path(candidate) and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return ""
+            found = str(candidate)
+            break
+    if len(_TOOL_CACHE) > 64:
+        _TOOL_CACHE.clear()
+    _TOOL_CACHE[key] = (time.monotonic(), found)
+    return found
 
 
 def configured_tool(value: str, name: str, runner: CmdRunner) -> str:
@@ -602,19 +649,71 @@ def default_cmd_runner(argv: List[str], timeout: float = 25.0) -> Tuple[int, str
             if key == "no_proxy" or _proxy_address(value):
                 env[key.upper()] = env[key] = value if key == "no_proxy" else _proxy_address(value) or ""
     try:
-        proc = subprocess.run(
-            [binary, *argv[1:]], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, timeout=timeout, check=False,
-        )
+        returncode, stdout, stderr = _run_bounded([binary, *argv[1:]], env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise subprocess.TimeoutExpired("local tool", timeout) from None
     except (OSError, UnicodeError):
         raise OSError("Local tool failed.") from None
-    if proc.stderr and _ytdlp_reason(proc.stderr) in {"bot_check", "rate_limited"}:
+    if stderr and _ytdlp_reason(stderr) in {"bot_check", "rate_limited"}:
         # A fixed phrase: the raw text names cookie options and would be redacted as a whole.
-        return proc.returncode, proc.stdout, {"bot_check": "Sign in to confirm you're not a bot",
-                                              "rate_limited": "HTTP Error 429"}[_ytdlp_reason(proc.stderr)]
-    return proc.returncode, proc.stdout, redact_secrets(proc.stderr) if proc.stderr else ""
+        return returncode, stdout, {"bot_check": "Sign in to confirm you're not a bot",
+                                     "rate_limited": "HTTP Error 429"}[_ytdlp_reason(stderr)]
+    return returncode, stdout, redact_secrets(stderr) if stderr else ""
+
+
+# yt-dlp --dump-single-json (with comments) is the one unbounded input left:
+# HTTP bodies are capped at MAX_HTTP_BYTES but subprocess capture was not.
+MAX_TOOL_STDOUT_BYTES = 64 * 1024 * 1024
+MAX_TOOL_STDERR_BYTES = 1024 * 1024
+
+
+def _run_bounded(argv: List[str], *, env: Dict[str, str], timeout: float,
+                 max_stdout: int = MAX_TOOL_STDOUT_BYTES,
+                 max_stderr: int = MAX_TOOL_STDERR_BYTES) -> Tuple[int, str, str]:
+    """subprocess.run(capture_output, text) with memory bounds.
+
+    Stdout over the cap kills the tool and raises OSError (the JSON would be
+    unusable truncated). Stderr is drained-and-truncated past its cap, since
+    only its head is used for failure classification."""
+    proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_chunks: List[bytes] = []
+    err_chunks: List[bytes] = []
+    overflow: List[bool] = []
+
+    def drain(stream: Any, chunks: List[bytes], cap: int, *, fatal: bool) -> None:
+        kept = 0
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return
+            if kept + len(chunk) > cap and fatal and not overflow:
+                overflow.append(True)
+                proc.kill()
+            if kept < cap:
+                chunks.append(chunk[:cap - kept])
+                kept += min(len(chunk), cap - kept)
+
+    threads = [threading.Thread(target=drain, args=(proc.stdout, out_chunks, max_stdout),
+                                kwargs={"fatal": True}, daemon=True),
+               threading.Thread(target=drain, args=(proc.stderr, err_chunks, max_stderr),
+                                kwargs={"fatal": False}, daemon=True)]
+    for thread in threads:
+        thread.start()
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
+    for thread in threads:
+        thread.join(timeout=5)
+    if overflow:
+        raise OSError("Local tool output exceeded size limit.")
+    import locale
+    encoding = locale.getpreferredencoding(False) or "utf-8"
+    return (returncode, b"".join(out_chunks).decode(encoding),
+            b"".join(err_chunks).decode(encoding))
 
 
 def has_binary(name: str) -> bool:
@@ -781,12 +880,23 @@ _SCRIPT_JSON_LD_RE = re.compile(
 _META_TAG_RE = re.compile(r"<meta\s+([^>]+?)/?>", re.IGNORECASE | re.DOTALL)
 _ATTR_RE = re.compile(r'([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_TAG_RE = re.compile(r"<(?:br|/p|/div|/li)\s*/?>", re.IGNORECASE)
+_DATA_SJS_RE = re.compile(
+    r'<script[^>]+type=["\']application/json["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+_JS_SET_MAP_RE = re.compile(r"\bnew\s+(?:Set|Map)\s*\(\s*(\[[^\]]*\])\s*\)")
+_JS_SET_MAP_EMPTY_RE = re.compile(r"\bnew\s+(?:Set|Map)\s*\(\s*\)")
+_JS_UNDEFINED_VALUE_RE = re.compile(r":\s*undefined\b")
+_JS_UNDEFINED_ITEM_RE = re.compile(r"(?<=[\[,])\s*undefined\b")
+_SCRIPT_ID_RES: Dict[str, Any] = {}
+_JSON_DECODER = json.JSONDecoder()
 
 
 def strip_html(raw: Optional[str]) -> Optional[str]:
     if not raw:
         return None
-    text = re.sub(r"<(?:br|/p|/div|/li)\s*/?>", "\n", raw, flags=re.IGNORECASE)
+    text = _BLOCK_TAG_RE.sub("\n", raw)
     text = _HTML_TAG_RE.sub("", text)
     text = html_lib.unescape(text)
     return text.strip() or None
@@ -828,6 +938,15 @@ def extract_assigned_json(page_html: str, marker: str) -> Optional[Any]:
     start = page_html.find("{", idx + len(marker))
     if start < 0:
         return None
+    # Fast path: the C JSON scanner stops at the end of the object, replacing a
+    # per-character Python brace scan plus four regex passes over the whole
+    # snippet (~200ms on a 1.5MB SSR page). JS literals (undefined, new Set)
+    # fail here and fall through to the legacy repair path below.
+    try:
+        value, _end = _JSON_DECODER.raw_decode(page_html, start)
+        return value
+    except ValueError:
+        pass
     depth = 0
     in_str = False
     escape = False
@@ -855,10 +974,10 @@ def extract_assigned_json(page_html: str, marker: str) -> Optional[Any]:
         return None
     snippet = page_html[start:end]
     # Handle JS literals common in Vue/Pinia __INITIAL_STATE__ (undefined, new Set([...]), new Map([...]))
-    snippet = re.sub(r"\bnew\s+(?:Set|Map)\s*\(\s*(\[[^\]]*\])\s*\)", r"\1", snippet)
-    snippet = re.sub(r"\bnew\s+(?:Set|Map)\s*\(\s*\)", "[]", snippet)
-    snippet = re.sub(r":\s*undefined\b", ": null", snippet)
-    snippet = re.sub(r"(?<=[\[,])\s*undefined\b", " null", snippet)
+    snippet = _JS_SET_MAP_RE.sub(r"\1", snippet)
+    snippet = _JS_SET_MAP_EMPTY_RE.sub("[]", snippet)
+    snippet = _JS_UNDEFINED_VALUE_RE.sub(": null", snippet)
+    snippet = _JS_UNDEFINED_ITEM_RE.sub(" null", snippet)
     try:
         return json.loads(snippet)
     except ValueError:
@@ -867,10 +986,14 @@ def extract_assigned_json(page_html: str, marker: str) -> Optional[Any]:
 
 def extract_script_by_id(page_html: str, script_id: str) -> Optional[Any]:
     """Extract JSON from <script id="...">...</script>."""
-    pattern = re.compile(
-        rf'<script[^>]+id=["\']{re.escape(script_id)}["\'][^>]*>(.*?)</script>',
-        re.IGNORECASE | re.DOTALL,
-    )
+    pattern = _SCRIPT_ID_RES.get(script_id)
+    if pattern is None:
+        if len(_SCRIPT_ID_RES) > 32:
+            _SCRIPT_ID_RES.clear()
+        pattern = _SCRIPT_ID_RES[script_id] = re.compile(
+            rf'<script[^>]+id=["\']{re.escape(script_id)}["\'][^>]*>(.*?)</script>',
+            re.IGNORECASE | re.DOTALL,
+        )
     match = pattern.search(page_html)
     if not match:
         return None
@@ -882,12 +1005,8 @@ def extract_script_by_id(page_html: str, script_id: str) -> Optional[Any]:
 
 def extract_data_sjs_blocks(page_html: str) -> List[Any]:
     """Extract Meta/IG/Threads/FB <script type="application/json" data-sjs> JSON blobs."""
-    pattern = re.compile(
-        r'<script[^>]+type=["\']application/json["\'][^>]*>(.*?)</script>',
-        re.IGNORECASE | re.DOTALL,
-    )
     blocks: List[Any] = []
-    for match in pattern.finditer(page_html):
+    for match in _DATA_SJS_RE.finditer(page_html):
         raw = match.group(1).strip()
         if not raw or not raw.startswith(("{", "[")):
             continue

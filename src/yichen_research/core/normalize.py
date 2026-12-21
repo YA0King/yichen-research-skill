@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -24,6 +23,8 @@ _INVISIBLE_RE = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
 )
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+# Unicode category Cc is exactly U+0000-U+001F and U+007F-U+009F; keep \n and \t.
+_CC_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 _COUNT_RE = re.compile(
     r"^\s*([0-9]+(?:[.,][0-9]+)?)\s*([kKmMbBwW万亿千]?)\s*(\+)?\s*$"
@@ -43,9 +44,8 @@ def clean_text(value: Any, max_chars: Optional[int] = None) -> Optional[str]:
     text = _INVISIBLE_RE.sub("", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     # Remove non-whitespace ASCII/Unicode control chars (Cc) while keeping \n and \t.
-    text = "".join(
-        ch for ch in text if ch in ("\n", "\t") or unicodedata.category(ch) != "Cc"
-    )
+    # (Was a per-character unicodedata.category scan: ~35ms per 117KB of text.)
+    text = _CC_RE.sub("", text)
     text = _MULTI_SPACE_RE.sub(" ", text)
     text = _MULTI_NEWLINE_RE.sub("\n\n", text).strip()
     if not text:
@@ -217,16 +217,19 @@ def estimate_tokens(text_or_obj: Any) -> int:
 
 def compute_hygiene_stats(raw_payload: Any, cleaned_items: Iterable[NormalizedItem]) -> Dict[str, Any]:
     """Measure byte and token reduction between raw upstream payload and cleaned items."""
-    raw_str = json.dumps(raw_payload, ensure_ascii=False, separators=(",", ":"))
-    clean_str = json.dumps(
-        [item.to_dict() for item in cleaned_items],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    raw_bytes = len(raw_str.encode("utf-8"))
-    clean_bytes = len(clean_str.encode("utf-8"))
-    raw_tokens = estimate_tokens(raw_str)
-    clean_tokens = estimate_tokens(clean_str)
+    # iterencode + per-chunk byte count: same numbers as dumps().encode(), without
+    # holding a second full copy of a multi-MB raw payload as str and bytes.
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+
+    def measure(payload: Any) -> Tuple[int, int]:
+        chars = nbytes = 0
+        for chunk in encoder.iterencode(payload):
+            chars += len(chunk)
+            nbytes += len(chunk.encode("utf-8"))
+        return nbytes, (max(1, (chars + 3) // 4) if chars else 0)
+
+    raw_bytes, raw_tokens = measure(raw_payload)
+    clean_bytes, clean_tokens = measure([item.to_dict() for item in cleaned_items])
     reduction_pct = (
         round((1.0 - clean_bytes / raw_bytes) * 100.0, 1) if raw_bytes > 0 else 0.0
     )

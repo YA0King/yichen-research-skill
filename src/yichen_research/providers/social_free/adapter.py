@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from http.client import HTTPException
 
+import hashlib
 import re
+import threading
+import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -36,7 +39,7 @@ from .recovery import Result, reddit_feed, reddit_user_feed, scoped_posts, subre
 from .hot import HOT_SUPPORTED_PLATFORMS, fetch_hot
 from .routes import Route, archive_author, routes
 from . import source_policy, bili_lists, discussion, meta_posts, references, x_sources
-from .http_utils import CmdRunner, HttpTransport, default_cmd_runner, default_http_transport, redact_secrets
+from .http_utils import CmdRunner, HttpResponse, HttpTransport, default_cmd_runner, default_http_transport, redact_secrets
 from .platforms_cn import (
     bilibili_collection,
     bilibili_comments,
@@ -115,6 +118,9 @@ class SocialFreeProvider(ResearchProvider):
         transport: HttpTransport = default_http_transport,
         cmd_runner: CmdRunner = default_cmd_runner,
     ) -> None:
+        self._get_cache: Dict[str, Any] = {}
+        self._get_cache_bytes = 0
+        self._get_cache_lock = threading.Lock()
         self.transport = transport
         self._runner = cmd_runner
         self.allow_sources = ()
@@ -142,13 +148,87 @@ class SocialFreeProvider(ResearchProvider):
     @property
     def transport(self):
         wire = self._transport
-        if wire is public_transport or source_policy.current() is None:
-            return wire
-        return source_policy.guarded(wire)
+        if wire is not public_transport and source_policy.current() is not None:
+            wire = source_policy.guarded(wire)
+        return self._deduped(wire)
 
     @transport.setter
     def transport(self, value):
         self._transport = public_transport if value is default_http_transport else value
+        with self._get_cache_lock:
+            self._get_cache.clear()
+            self._get_cache_bytes = 0
+
+    # Duplicate identical GETs inside one command are common (index results
+    # repeating a canonical URL get their body read once per duplicate; only X
+    # deduped candidates). A short-TTL, success-only, size-bounded memo removes
+    # those repeat requests without turning into a freshness cache: 30s, GET
+    # 200 only, failures and rate-limit bodies never cached, and the source
+    # policy fingerprint is part of the key so a hit can never bypass a policy
+    # change. Keys are hashed so signed URLs / auth headers are not retained.
+    _GET_CACHE_TTL = 30.0
+    _GET_CACHE_MAX_ENTRIES = 64
+    _GET_CACHE_MAX_BYTES = 32 * 1024 * 1024
+
+    def _deduped(self, wire: HttpTransport) -> HttpTransport:
+        def send(method, url, headers, body, timeout, follow_redirects=True):
+            if method.upper() != "GET" or body is not None:
+                return wire(method, url, headers, body, timeout, follow_redirects)
+            scope = source_policy.current()
+            policy = None if scope is None else (
+                scope.strict, scope.commercial, scope.no_index, scope.explicit,
+                scope.wallet_consent, scope.board, frozenset(scope.allowed))
+            key = hashlib.sha256(repr(
+                (url, sorted((headers or {}).items()), follow_redirects, policy)).encode()).hexdigest()
+            now = time.monotonic()
+            with self._get_cache_lock:
+                hit = self._get_cache.get(key)
+                if hit is not None and now - hit[0] < self._GET_CACHE_TTL:
+                    self._get_cache[key] = self._get_cache.pop(key)  # LRU touch
+                    cached = hit[1]
+                else:
+                    cached = None
+                    if hit is not None:
+                        self._get_cache_bytes -= len(hit[1].body)
+                        del self._get_cache[key]
+            if cached is not None:
+                source_policy.check_hop(url)  # record attempted / enforce policy on hits too
+                return self._copy_response(cached)
+            response = wire(method, url, headers, body, timeout, follow_redirects)
+            if response.status == 200 and not self._rate_limited_body(url, response):
+                with self._get_cache_lock:
+                    old = self._get_cache.pop(key, None)
+                    if old is not None:
+                        self._get_cache_bytes -= len(old[1].body)
+                    self._get_cache[key] = (time.monotonic(), response)
+                    self._get_cache_bytes += len(response.body)
+                    while (len(self._get_cache) > self._GET_CACHE_MAX_ENTRIES
+                           or self._get_cache_bytes > self._GET_CACHE_MAX_BYTES):
+                        _k, (_t, evicted) = next(iter(self._get_cache.items()))
+                        del self._get_cache[_k]
+                        self._get_cache_bytes -= len(evicted.body)
+            return response
+        return send
+
+    @staticmethod
+    def _copy_response(response: HttpResponse) -> HttpResponse:
+        copied = HttpResponse(response.status, response.url, dict(response.headers), response.body)
+        copied._text_cache = response._text_cache
+        copied._json_cache = response._json_cache
+        return copied
+
+    @staticmethod
+    def _rate_limited_body(url: str, response: HttpResponse) -> bool:
+        # Bilibili/uapis report rate limits as HTTP 200 with an error code; never
+        # memoise those (public_transport checks the same codes for cooldown).
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if host not in {"api.bilibili.com", "uapis.cn"}:
+            return False
+        try:
+            code = str(response.json().get("code"))
+        except Exception:
+            return False
+        return code == "429" or (host == "api.bilibili.com" and code in {"-412", "-352", "-509"})
 
     def capabilities(self, refresh: bool = False) -> ProviderCapabilities:
         return ProviderCapabilities(
